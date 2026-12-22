@@ -46,4 +46,9 @@ services:
 
 networks:
   doorbell_central_net:
+    name: doorbell_central_net
     driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.18.0.128/28
