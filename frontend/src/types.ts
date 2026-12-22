@@ -3,6 +3,17 @@ export interface ActiveCallInfo {
   state: "IDLE" | "RINGING" | "CLAIMED" | "TRANSFERRING" | "PREVIEW" | "ENDED";
   owner_name: string | null;
   started_at: string;
+  button_id?: string | null;
+  target_name?: string | null;
+}
+
+export interface GateButtonItem {
+  gate_id: string;
+  button_id: string;
+  display_name: string;
+  serial_code_hint: string;
+  group_ids: number[];
+  groups: { id: number; name: string }[];
 }
 
 export interface GateAdminItem {
@@ -20,6 +31,7 @@ export interface GateAdminItem {
   online: boolean;
   last_seen_at: string | null;
   mailbox_group_ids: number[];
+  buttons?: GateButtonItem[];
   active_call: ActiveCallInfo | null;
 }
 
@@ -72,6 +84,7 @@ export interface RoutingStepItem {
 export interface RoutingRuleItem {
   id: number;
   gate_id: string;
+  button_id: string | null;
   name: string;
   priority: number;
   days_of_week: number[];
@@ -84,6 +97,10 @@ export interface RoutingRuleItem {
 
 export interface SimulationResult {
   gate_id: string;
+  button_id: string | null;
+  target_display_name: string | null;
+  effective_day: number;
+  holiday_name: string | null;
   matched_rule_id: number | null;
   matched_rule_name: string;
   notification_channel: string;

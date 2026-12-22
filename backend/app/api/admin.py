@@ -1,9 +1,10 @@
 """Admin Panel REST API for full database-driven management of DoorbellCentral."""
 
+from datetime import date
 import sqlite3
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response, status
 
 from app.api.deps import (
     ADMIN_COOKIE_NAME,
@@ -16,11 +17,15 @@ from app.api.deps import (
 from app.db import Database
 from app.fsm import CallCoordinator
 from app.gate_hub import GateConnectionHub
+from app.holidays import list_holidays_for_api
 from app.models import (
     AdminLoginRequest,
     AdminPasswordChangeRequest,
+    AdminTestRingRequest,
     BackupImportRequest,
     DeviceAdminUpdateRequest,
+    GateButtonUpdateRequest,
+    GateButtonUpsertRequest,
     GateCreateRequest,
     GateUpdateRequest,
     GroupUpsertRequest,
@@ -103,12 +108,15 @@ async def get_dashboard(
                 "online": gate_hub.is_online(gid),
                 "last_seen_at": gate_hub.get_last_seen(gid),
                 "mailbox_group_ids": await db.get_mailbox_route_groups(gid),
+                "buttons": await db.list_gate_buttons(gid),
                 "active_call": (
                     {
                         "call_id": active.call_id,
                         "state": active.state,
                         "owner_name": active.owner_name,
                         "started_at": active.started_at,
+                        "button_id": active.button_id,
+                        "target_name": active.target_name,
                     }
                     if active
                     else None
@@ -156,12 +164,15 @@ async def admin_list_gates(
                 "online": gate_hub.is_online(gid),
                 "last_seen_at": gate_hub.get_last_seen(gid),
                 "mailbox_group_ids": await db.get_mailbox_route_groups(gid),
+                "buttons": await db.list_gate_buttons(gid),
                 "active_call": (
                     {
                         "call_id": active.call_id,
                         "state": active.state,
                         "owner_name": active.owner_name,
                         "started_at": active.started_at,
+                        "button_id": active.button_id,
+                        "target_name": active.target_name,
                     }
                     if active
                     else None
@@ -245,10 +256,78 @@ async def admin_test_gate_unlock(
 @router.post("/gates/{gate_id}/test-ring")
 async def admin_test_gate_ring(
     gate_id: str,
+    body: Optional[AdminTestRingRequest] = Body(default=None),
     _admin: bool = Depends(require_admin),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
-    return await coordinator.trigger_ring(gate_id, snapshot_bytes=None)
+    btn_id = body.button_id if body else None
+    return await coordinator.trigger_ring(gate_id, snapshot_bytes=None, button_id=btn_id)
+
+
+@router.get("/gates/{gate_id}/buttons")
+async def admin_list_gate_buttons(
+    gate_id: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> List[Dict[str, Any]]:
+    if not await db.get_gate(gate_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    return await db.list_gate_buttons(gate_id)
+
+
+@router.post("/gates/{gate_id}/buttons", status_code=status.HTTP_201_CREATED)
+async def admin_create_gate_button(
+    gate_id: str,
+    req: GateButtonUpsertRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    if not await db.get_gate(gate_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    try:
+        return await db.upsert_gate_button(
+            gate_id=gate_id,
+            button_id=req.button_id,
+            display_name=req.display_name.strip(),
+            serial_code_hint=req.serial_code_hint.strip().upper(),
+            group_ids=req.group_ids,
+        )
+    except sqlite3.IntegrityError as err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Wskazano nieistniejącą grupę użytkowników",
+        ) from err
+
+
+@router.put("/gates/{gate_id}/buttons/{button_id}")
+async def admin_update_gate_button(
+    gate_id: str,
+    button_id: str,
+    req: GateButtonUpdateRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    if not await db.get_gate_button(gate_id, button_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Przycisk nie istnieje")
+    return await db.upsert_gate_button(
+        gate_id=gate_id,
+        button_id=button_id,
+        display_name=req.display_name.strip(),
+        serial_code_hint=req.serial_code_hint.strip().upper(),
+        group_ids=req.group_ids,
+    )
+
+
+@router.delete("/gates/{gate_id}/buttons/{button_id}")
+async def admin_delete_gate_button(
+    gate_id: str,
+    button_id: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, str]:
+    if not await db.delete_gate_button(gate_id, button_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Przycisk nie istnieje")
+    return {"status": "deleted"}
 
 
 # =====================================================================
@@ -491,6 +570,14 @@ async def admin_set_mailbox_routes(
     return {"gate_id": gate_id, "group_ids": group_ids}
 
 
+@router.get("/holidays")
+async def admin_list_polish_holidays(
+    year: int = Query(default_factory=lambda: date.today().year, ge=2020, le=2100),
+    _admin: bool = Depends(require_admin),
+) -> Dict[str, Any]:
+    return {"year": year, "holidays": list_holidays_for_api(year)}
+
+
 @router.post("/routing/simulate")
 async def admin_simulate_routing(
     req: RoutingSimulateRequest,
@@ -499,14 +586,30 @@ async def admin_simulate_routing(
 ) -> Dict[str, Any]:
     if not await db.get_gate(req.gate_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+
+    sim_date: Optional[date] = None
+    if req.date_iso:
+        try:
+            sim_date = date.fromisoformat(req.date_iso)
+        except ValueError as err:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="Nieprawidłowa data ISO"
+            ) from err
+
     plan = await resolve_routing_plan(
         db,
         req.gate_id,
-        day_of_week=req.day_of_week,
+        button_id=req.button_id,
+        day_of_week=None if sim_date else req.day_of_week,
+        for_date=sim_date,
         time_hhmm=req.time_hhmm,
     )
     return {
         "gate_id": plan.gate_id,
+        "button_id": plan.button_id,
+        "target_display_name": plan.target_display_name,
+        "effective_day": plan.effective_day,
+        "holiday_name": plan.holiday_name,
         "matched_rule_id": plan.matched_rule_id,
         "matched_rule_name": plan.matched_rule_name,
         "notification_channel": plan.notification_channel,
@@ -562,6 +665,11 @@ async def admin_change_password(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    if req.confirm_password is not None and req.confirm_password != req.new_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nowe hasło i jego potwierdzenie nie są identyczne",
+        )
     stored_hash = await db.get_setting("admin_password_hash")
     if not verify_password(req.current_password, stored_hash):
         raise HTTPException(

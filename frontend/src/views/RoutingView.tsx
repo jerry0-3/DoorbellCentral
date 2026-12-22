@@ -3,27 +3,41 @@ import { Play, Plus, Trash2 } from "lucide-react";
 import { apiRequest } from "../api";
 import {
   GateAdminItem,
+  GateButtonItem,
   GroupItem,
   RoutingRuleItem,
   RoutingStepItem,
   SimulationResult,
 } from "../types";
 
-const DAY_NAMES = ["Pn", "Wt", "Śr", "Cz", "Pt", "Sb", "Nd"];
-const FULL_DAY_NAMES = [
-  "Poniedziałek",
-  "Wtorek",
-  "Środa",
-  "Czwartek",
-  "Piątek",
-  "Sobota",
-  "Niedziela",
+// 0..6 = Pn..Nd, 7 = Święta ustawowe (PL)
+const DAY_LABELS: Record<number, string> = {
+  0: "Pn",
+  1: "Wt",
+  2: "Śr",
+  3: "Cz",
+  4: "Pt",
+  5: "Sb",
+  6: "Nd",
+  7: "Święta PL",
+};
+
+const FULL_DAY_OPTIONS: { value: number; label: string }[] = [
+  { value: 0, label: "Poniedziałek" },
+  { value: 1, label: "Wtorek" },
+  { value: 2, label: "Środa" },
+  { value: 3, label: "Czwartek" },
+  { value: 4, label: "Piątek" },
+  { value: 5, label: "Sobota" },
+  { value: 6, label: "Niedziela" },
+  { value: 7, label: "Święto ustawowe (PL — dzień wolny)" },
 ];
 
 export function RoutingView() {
   const [gates, setGates] = useState<GateAdminItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [selectedGateId, setSelectedGateId] = useState<string>("");
+  const [gateButtons, setGateButtons] = useState<GateButtonItem[]>([]);
   const [rules, setRules] = useState<RoutingRuleItem[]>([]);
   const [mailboxGroups, setMailboxGroups] = useState<number[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -31,6 +45,7 @@ export function RoutingView() {
 
   // Formularz reguły (nowa lub edytowana)
   const [editingRuleId, setEditingRuleId] = useState<number | null>(null);
+  const [ruleButtonId, setRuleButtonId] = useState<string>("");
   const [ruleName, setRuleName] = useState("");
   const [priority, setPriority] = useState(10);
   const [days, setDays] = useState<number[]>([0, 1, 2, 3, 4]);
@@ -41,7 +56,10 @@ export function RoutingView() {
   const [steps, setSteps] = useState<RoutingStepItem[]>([]);
 
   // Symulator harmonogramu
+  const [simButtonId, setSimButtonId] = useState<string>("");
+  const [simUseDate, setSimUseDate] = useState(false);
   const [simDay, setSimDay] = useState(1);
+  const [simDateIso, setSimDateIso] = useState("2026-11-11");
   const [simTime, setSimTime] = useState("10:30");
   const [simResult, setSimResult] = useState<SimulationResult | null>(null);
 
@@ -68,12 +86,14 @@ export function RoutingView() {
   const loadGateRouting = async (gateId: string) => {
     if (!gateId) return;
     try {
-      const [rList, mbRoutes] = await Promise.all([
+      const [rList, mbRoutes, btnList] = await Promise.all([
         apiRequest<RoutingRuleItem[]>(`/api/admin/routing-rules?gate_id=${gateId}`),
         apiRequest<{ group_ids: number[] }>(`/api/admin/gates/${gateId}/mailbox-routes`),
+        apiRequest<GateButtonItem[]>(`/api/admin/gates/${gateId}/buttons`).catch(() => []),
       ]);
       setRules(rList);
       setMailboxGroups(mbRoutes.group_ids);
+      setGateButtons(btnList);
       setSimResult(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Błąd pobierania reguł bramy");
@@ -92,6 +112,7 @@ export function RoutingView() {
 
   const resetRuleForm = () => {
     setEditingRuleId(null);
+    setRuleButtonId("");
     setRuleName("");
     setPriority(10);
     setDays([0, 1, 2, 3, 4]);
@@ -104,6 +125,7 @@ export function RoutingView() {
 
   const startEditRule = (r: RoutingRuleItem) => {
     setEditingRuleId(r.id);
+    setRuleButtonId(r.button_id ?? "");
     setRuleName(r.name);
     setPriority(r.priority);
     setDays([...r.days_of_week]);
@@ -120,16 +142,24 @@ export function RoutingView() {
     );
   };
 
+  const formatButtonBadge = (buttonId: string | null) => {
+    if (!buttonId) return "Ogólny (Wszyscy)";
+    if (buttonId === "*") return "Wszystkie przyciski (*)";
+    const found = gateButtons.find((b) => b.button_id === buttonId);
+    return found ? `${found.display_name} (${buttonId})` : buttonId;
+  };
+
   const handleSaveRule = async (ev: FormEvent) => {
     ev.preventDefault();
     if (!selectedGateId || days.length === 0 || steps.length === 0) {
-      setError("Wybierz co najmniej jeden dzień tygodnia oraz jeden krok kaskady.");
+      setError("Wybierz co najmniej jeden dzień/święto oraz jeden krok kaskady.");
       return;
     }
     setError(null);
     setFeedback(null);
     const payload = {
       gate_id: selectedGateId,
+      button_id: ruleButtonId || null,
       name: ruleName.trim(),
       priority,
       days_of_week: days,
@@ -184,7 +214,9 @@ export function RoutingView() {
         method: "POST",
         body: JSON.stringify({
           gate_id: selectedGateId,
+          button_id: simButtonId || null,
           day_of_week: simDay,
+          date_iso: simUseDate ? simDateIso : null,
           time_hhmm: simTime,
         }),
       });
@@ -200,8 +232,11 @@ export function RoutingView() {
     <div>
       <div className="page-header">
         <div>
-          <h2>Routing połączeń i harmonogramy</h2>
-          <p>Ustal kaskadę dzwonienia (grupa 1 → grupa 2 po N sek.) osobno dla każdej bramy.</p>
+          <h2>Routing połączeń, przyciski i harmonogramy</h2>
+          <p>
+            Ustal kaskadę dzwonienia (grupa 1 → grupa 2 po N sek.) z obsługą polskich świąt
+            ustawowych oraz wielu przycisków na jednej bramie.
+          </p>
         </div>
       </div>
 
@@ -230,15 +265,17 @@ export function RoutingView() {
             <h3>Aktywne reguły dla „{selectedGate.display_name}” (wg priorytetu)</h3>
             {rules.length === 0 ? (
               <p style={{ color: "var(--text-muted)", fontSize: 14 }}>
-                Brak reguł — zadziała domyślny fallback (wszystkie grupy z dostępem do bramy).
+                Brak reguł czasowych — przycisk ogólny powiadomi wszystkie grupy z dostępem do bramy,
+                a przyciski dedykowane swoje przypisane grupy z zakładki Bramy.
               </p>
             ) : (
               <table>
                 <thead>
                   <tr>
                     <th>Priorytet</th>
+                    <th>Przycisk</th>
                     <th>Nazwa reguły</th>
-                    <th>Dni i godziny</th>
+                    <th>Dni / Święta i godziny</th>
                     <th>Kaskada eskalacji</th>
                     <th>Kanał dźwięku</th>
                     <th>Akcje</th>
@@ -251,9 +288,12 @@ export function RoutingView() {
                         <strong>#{r.priority}</strong>{" "}
                         {!r.enabled && <span className="badge badge-danger">Wył.</span>}
                       </td>
+                      <td>
+                        <span className="badge badge-info">{formatButtonBadge(r.button_id)}</span>
+                      </td>
                       <td>{r.name}</td>
                       <td>
-                        {r.days_of_week.map((d) => DAY_NAMES[d]).join(", ")} <br />
+                        {r.days_of_week.map((d) => DAY_LABELS[d] ?? String(d)).join(", ")} <br />
                         <code>
                           {r.start_time} – {r.end_time}
                         </code>
@@ -303,6 +343,22 @@ export function RoutingView() {
             </h3>
             <div className="form-grid">
               <div className="field">
+                <label>Przycisk domofonu / odbiorca</label>
+                <select
+                  aria-label="Przycisk domofonu"
+                  value={ruleButtonId}
+                  onChange={(e) => setRuleButtonId(e.target.value)}
+                >
+                  <option value="">Dzwonek ogólny — Wszyscy (pin 13 / all_code)</option>
+                  {gateButtons.map((b) => (
+                    <option key={b.button_id} value={b.button_id}>
+                      Przycisk: {b.display_name} ({b.button_id})
+                    </option>
+                  ))}
+                  <option value="*">Wszystkie przyciski na tej bramie (*)</option>
+                </select>
+              </div>
+              <div className="field">
                 <label>Nazwa reguły (np. Godziny pracy biura)</label>
                 <input
                   type="text"
@@ -351,26 +407,30 @@ export function RoutingView() {
             </div>
 
             <div className="field">
-              <label>Dni tygodnia</label>
+              <label>Dni tygodnia oraz polskie święta ustawowe (dni wolne od pracy)</label>
               <div className="btn-row">
                 <div className="pill-group">
-                  {DAY_NAMES.map((label, idx) => (
+                  {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
                     <button
                       type="button"
                       key={idx}
-                      className={`day-pill ${days.includes(idx) ? "selected" : ""}`}
+                      className={`day-pill ${idx === 7 ? "holiday-pill" : ""} ${
+                        days.includes(idx) ? "selected" : ""
+                      }`}
                       onClick={() => toggleDay(idx)}
                     >
-                      {label}
+                      {DAY_LABELS[idx]}
                     </button>
                   ))}
                 </div>
+              </div>
+              <div className="btn-row" style={{ marginTop: 6 }}>
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
                   onClick={() => setDays([0, 1, 2, 3, 4])}
                 >
-                  Pn–Pt
+                  Pn–Pt (robocze)
                 </button>
                 <button
                   type="button"
@@ -382,11 +442,29 @@ export function RoutingView() {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => setDays([0, 1, 2, 3, 4, 5, 6])}
+                  onClick={() => setDays([5, 6, 7])}
                 >
-                  Cały tydzień
+                  Weekend + Święta PL
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setDays([7])}
+                >
+                  Tylko Święta PL
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setDays([0, 1, 2, 3, 4, 5, 6, 7])}
+                >
+                  Cały tydzień (+ Święta)
                 </button>
               </div>
+              <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                W polskie święta ustawowo wolne od pracy (w tym święta ruchome jak Wielkanoc/Boże Ciało
+                oraz Wigilię 24.12) system traktuje dzień jako „Święta PL” zamiast zwykłego dnia roboczego.
+              </span>
             </div>
 
             <div className="field">
@@ -506,18 +584,53 @@ export function RoutingView() {
             </div>
 
             <form className="card" onSubmit={(e) => void handleSimulate(e)}>
-              <h3>Symulator harmonogramu</h3>
+              <h3>Symulator harmonogramu i świąt</h3>
+              <div className="field">
+                <label>Testowany przycisk na bramie</label>
+                <select
+                  value={simButtonId}
+                  onChange={(e) => setSimButtonId(e.target.value)}
+                >
+                  <option value="">Dzwonek ogólny — Wszyscy</option>
+                  {gateButtons.map((b) => (
+                    <option key={b.button_id} value={b.button_id}>
+                      {b.display_name} ({b.button_id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={simUseDate}
+                  onChange={(e) => setSimUseDate(e.target.checked)}
+                />
+                Sprawdź konkretną datę z kalendarza (automatyczne wykrywanie świąt PL)
+              </label>
+
               <div className="form-grid">
-                <div className="field">
-                  <label>Dzień tygodnia</label>
-                  <select value={simDay} onChange={(e) => setSimDay(Number(e.target.value))}>
-                    {FULL_DAY_NAMES.map((dName, idx) => (
-                      <option key={idx} value={idx}>
-                        {dName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {simUseDate ? (
+                  <div className="field">
+                    <label>Data kalendarzowa</label>
+                    <input
+                      type="date"
+                      value={simDateIso}
+                      onChange={(e) => setSimDateIso(e.target.value)}
+                    />
+                  </div>
+                ) : (
+                  <div className="field">
+                    <label>Dzień / Święto</label>
+                    <select value={simDay} onChange={(e) => setSimDay(Number(e.target.value))}>
+                      {FULL_DAY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div className="field">
                   <label>Godzina</label>
                   <input
@@ -542,6 +655,11 @@ export function RoutingView() {
                     fontSize: 13.5,
                   }}
                 >
+                  {simResult.holiday_name && (
+                    <div style={{ color: "#b91c1c", fontWeight: 600, marginBottom: 4 }}>
+                      Święto ustawowe PL: {simResult.holiday_name}
+                    </div>
+                  )}
                   <div>
                     Dopasowana reguła: <strong>{simResult.matched_rule_name}</strong>
                   </div>

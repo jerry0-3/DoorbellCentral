@@ -163,6 +163,14 @@ async def list_accessible_gates_status(
                 owner_device_id=active.owner_device_id,
                 owner_name=active.owner_name,
                 started_at=active.started_at,
+                button_id=active.button_id,
+                target_name=active.target_name,
+                is_recipient=(
+                    not active.enforce_recipient_filter
+                    or device["device_id"] in active.allowed_ring_device_ids
+                    or active.owner_device_id == device["device_id"]
+                    or device["device_id"] in active.transfer_target_device_ids
+                ),
             )
             if active
             else None

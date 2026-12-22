@@ -3,6 +3,7 @@ import { QrCode, Send, Trash2 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { apiRequest } from "../api";
 import { DeviceItem, GroupItem, PairingTokenItem } from "../types";
+import { formatLocalDateTime } from "../utils";
 
 export function DevicesView() {
   const [devices, setDevices] = useState<DeviceItem[]>([]);
@@ -281,10 +282,8 @@ export function DevicesView() {
                       {d.enabled ? "Aktywny" : "Zablokowany"}
                     </span>
                   </td>
-                  <td>
-                    {d.last_seen_at
-                      ? d.last_seen_at.replace("T", " ").replace("+00:00", "")
-                      : "—"}
+                  <td title={d.last_seen_at ?? undefined}>
+                    {formatLocalDateTime(d.last_seen_at)}
                   </td>
                   <td>
                     <div className="btn-row">
@@ -323,7 +322,7 @@ export function DevicesView() {
               <tr>
                 <th>Kod</th>
                 <th>Dla użytkownika</th>
-                <th>Wygasa (UTC)</th>
+                <th>Wygasa (czas lokalny)</th>
                 <th>Akcje</th>
               </tr>
             </thead>
@@ -336,7 +335,7 @@ export function DevicesView() {
                       <code>{t.code}</code>
                     </td>
                     <td>{t.suggested_user_name}</td>
-                    <td>{t.expires_at.replace("T", " ").replace("+00:00", "")}</td>
+                    <td title={t.expires_at}>{formatLocalDateTime(t.expires_at)}</td>
                     <td>
                       <div className="btn-row">
                         <button

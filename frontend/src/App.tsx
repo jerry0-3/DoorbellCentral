@@ -10,6 +10,7 @@ import {
   Users,
 } from "lucide-react";
 import { apiRequest } from "./api";
+import { PasswordInput } from "./components/PasswordInput";
 import { DashboardView } from "./views/DashboardView";
 import { DevicesView } from "./views/DevicesView";
 import { GatesView } from "./views/GatesView";
@@ -77,9 +78,8 @@ export function App() {
           {loginError && <div className="alert alert-error">{loginError}</div>}
           <div className="field">
             <label htmlFor="admin-password">Hasło administratora</label>
-            <input
+            <PasswordInput
               id="admin-password"
-              type="password"
               required
               autoFocus
               value={password}

@@ -76,6 +76,9 @@ class ActiveCallSummary(BaseModel):
     owner_device_id: Optional[str] = None
     owner_name: Optional[str] = None
     started_at: str
+    button_id: Optional[str] = None
+    target_name: Optional[str] = None
+    is_recipient: bool = True
 
 
 class GateStatusItem(BaseModel):
@@ -179,6 +182,30 @@ class PairingTokenCreateRequest(BaseModel):
     ttl_minutes: int = Field(default=60, ge=5, le=10080)
 
 
+class GateButtonUpsertRequest(BaseModel):
+    button_id: str = Field(pattern=r"^[a-z0-9_-]{1,32}$")
+    display_name: str = Field(min_length=1, max_length=80)
+    serial_code_hint: str = Field(default="", max_length=32)
+    group_ids: List[int] = Field(default_factory=list)
+
+    @field_validator("button_id")
+    @classmethod
+    def forbid_reserved_all(cls, val: str) -> str:
+        if val == "all":
+            raise ValueError("'all' is reserved for the general doorbell button")
+        return val
+
+
+class GateButtonUpdateRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=80)
+    serial_code_hint: str = Field(default="", max_length=32)
+    group_ids: List[int] = Field(default_factory=list)
+
+
+class AdminTestRingRequest(BaseModel):
+    button_id: Optional[str] = None
+
+
 class RoutingStepSchema(BaseModel):
     delay_sec: int = Field(ge=0, le=300)
     group_id: int
@@ -186,21 +213,33 @@ class RoutingStepSchema(BaseModel):
 
 class RoutingRuleUpsertRequest(BaseModel):
     gate_id: str
+    button_id: Optional[str] = None
     name: str = Field(min_length=1, max_length=80)
     priority: int = Field(default=10, ge=0, le=1000)
-    days_of_week: List[int] = Field(min_length=1, max_length=7)
+    # 0..6 = Poniedziałek..Niedziela, 7 = Święta ustawowe (PL)
+    days_of_week: List[int] = Field(min_length=1, max_length=8)
     start_time: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     end_time: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
     notification_channel: str = Field(default="", max_length=64)
     enabled: bool = True
     steps: List[RoutingStepSchema] = Field(min_length=1)
 
+    @field_validator("button_id")
+    @classmethod
+    def normalize_button_id(cls, val: Optional[str]) -> Optional[str]:
+        if val is None:
+            return None
+        cleaned = val.strip()
+        if not cleaned or cleaned == "all":
+            return None
+        return cleaned
+
     @field_validator("days_of_week")
     @classmethod
     def validate_days(cls, days: List[int]) -> List[int]:
         unique = sorted(set(days))
-        if any(d < 0 or d > 6 for d in unique):
-            raise ValueError("days_of_week values must be in 0 (Mon) .. 6 (Sun)")
+        if any(d < 0 or d > 7 for d in unique):
+            raise ValueError("days_of_week values must be in 0 (Mon) .. 6 (Sun) or 7 (Polish Holiday)")
         return unique
 
 
@@ -210,7 +249,9 @@ class MailboxRoutesUpdateRequest(BaseModel):
 
 class RoutingSimulateRequest(BaseModel):
     gate_id: str
-    day_of_week: int = Field(ge=0, le=6)
+    button_id: Optional[str] = None
+    day_of_week: int = Field(default=0, ge=0, le=7)
+    date_iso: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     time_hhmm: str = Field(pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -224,6 +265,7 @@ class SystemSettingsUpdateRequest(BaseModel):
 class AdminPasswordChangeRequest(BaseModel):
     current_password: str
     new_password: str = Field(min_length=6, max_length=128)
+    confirm_password: Optional[str] = Field(default=None, max_length=128)
 
 
 class BackupImportRequest(BaseModel):

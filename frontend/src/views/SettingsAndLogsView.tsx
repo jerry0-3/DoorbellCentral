@@ -1,12 +1,15 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import { Download, RefreshCw, Upload } from "lucide-react";
 import { apiRequest } from "../api";
+import { PasswordInput } from "../components/PasswordInput";
 import { EventLogItem, GateAdminItem, SystemSettingsData } from "../types";
+import { formatLocalDateTime } from "../utils";
 
 export function SettingsView() {
   const [settings, setSettings] = useState<SystemSettingsData | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,16 +53,24 @@ export function SettingsView() {
     ev.preventDefault();
     setError(null);
     setFeedback(null);
+
+    if (newPassword !== confirmPassword) {
+      setError("Nowe hasło i jego potwierdzenie nie są identyczne.");
+      return;
+    }
+
     try {
       await apiRequest("/api/admin/settings/password", {
         method: "POST",
         body: JSON.stringify({
           current_password: currentPassword,
           new_password: newPassword,
+          confirm_password: confirmPassword,
         }),
       });
       setCurrentPassword("");
       setNewPassword("");
+      setConfirmPassword("");
       setFeedback("Hasło administratora zostało zmienione.");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Błąd zmiany hasła");
@@ -99,6 +110,9 @@ export function SettingsView() {
       setError(e instanceof Error ? e.message : "Nieprawidłowy plik kopii zapasowej");
     }
   };
+
+  const passwordMismatch =
+    confirmPassword.length > 0 && newPassword !== confirmPassword;
 
   return (
     <div>
@@ -165,7 +179,7 @@ export function SettingsView() {
               </label>
               <input
                 type="text"
-                placeholder="http://10.47.34.46:8000"
+                placeholder="http://10.47.34.48:8000"
                 value={settings.central_public_url}
                 onChange={(e) =>
                   setSettings({ ...settings, central_public_url: e.target.value })
@@ -183,25 +197,40 @@ export function SettingsView() {
         <form className="card" onSubmit={(e) => void handleChangePassword(e)}>
           <h3>Zmiana hasła administratora</h3>
           <div className="field">
-            <label>Obecne hasło</label>
-            <input
-              type="password"
+            <label htmlFor="current-pw">Obecne hasło</label>
+            <PasswordInput
+              id="current-pw"
               required
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
             />
           </div>
           <div className="field">
-            <label>Nowe hasło (min. 6 znaków)</label>
-            <input
-              type="password"
+            <label htmlFor="new-pw">Nowe hasło (min. 6 znaków)</label>
+            <PasswordInput
+              id="new-pw"
               required
               minLength={6}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
             />
           </div>
-          <button type="submit" className="btn btn-secondary">
+          <div className="field">
+            <label htmlFor="confirm-pw">Powtórz nowe hasło</label>
+            <PasswordInput
+              id="confirm-pw"
+              required
+              minLength={6}
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+            />
+            {passwordMismatch && (
+              <span style={{ fontSize: 12, color: "var(--danger)" }}>
+                Wpisane nowe hasła różnią się od siebie.
+              </span>
+            )}
+          </div>
+          <button type="submit" className="btn btn-secondary" disabled={passwordMismatch}>
             Zmień hasło
           </button>
         </form>
@@ -209,7 +238,7 @@ export function SettingsView() {
         <div className="card">
           <h3>Kopia zapasowa konfiguracji (JSON)</h3>
           <p style={{ fontSize: 13.5, color: "var(--text-muted)" }}>
-            Eksportuje lub przywraca bramy, grupy, dostęp do bram, harmonogramy i ustawienia.
+            Eksportuje lub przywraca bramy, przyciski domofonu, grupy, dostęp do bram, harmonogramy i ustawienia.
           </p>
           <div className="btn-row">
             <button type="button" className="btn btn-secondary" onClick={() => void handleExport()}>
@@ -264,7 +293,10 @@ export function LogsView() {
       <div className="page-header">
         <div>
           <h2>Historia zdarzeń</h2>
-          <p>Pełny audyt dzwonków, odebranych rozmów, otwarć zamków i zdarzeń skrzynki.</p>
+          <p>
+            Pełny audyt dzwonków, odebranych rozmów, otwarć zamków i zdarzeń skrzynki (zapis w UTC,
+            wyświetlany w czasie lokalnym przeglądarki).
+          </p>
         </div>
         <button className="btn btn-secondary" onClick={() => void load()}>
           <RefreshCw size={15} /> Odśwież
@@ -306,7 +338,7 @@ export function LogsView() {
         <table>
           <thead>
             <tr>
-              <th>Czas (UTC)</th>
+              <th>Czas (lokalny)</th>
               <th>Brama</th>
               <th>Zdarzenie</th>
               <th>Użytkownik</th>
@@ -316,7 +348,7 @@ export function LogsView() {
           <tbody>
             {logs.map((l) => (
               <tr key={l.id}>
-                <td>{l.timestamp.replace("T", " ").replace("+00:00", "")}</td>
+                <td title={l.timestamp}>{formatLocalDateTime(l.timestamp)}</td>
                 <td>{l.gate_id ?? "—"}</td>
                 <td>
                   <span className="badge badge-neutral">{l.event_type}</span>

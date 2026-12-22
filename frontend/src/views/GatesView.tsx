@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { KeyRound, Plus, Trash2 } from "lucide-react";
 import { apiRequest } from "../api";
-import { GateAdminItem } from "../types";
+import { GateAdminItem, GateButtonItem, GroupItem } from "../types";
 
 interface SecretReveal {
   gateId: string;
@@ -10,11 +10,14 @@ interface SecretReveal {
 
 export function GatesView() {
   const [gates, setGates] = useState<GateAdminItem[]>([]);
-  const [centralUrl, setCentralUrl] = useState("http://10.47.34.46:8000");
+  const [groups, setGroups] = useState<GroupItem[]>([]);
+  const [centralUrl, setCentralUrl] = useState("http://10.47.34.48:8000");
   const [secretReveal, setSecretReveal] = useState<SecretReveal | null>(null);
   const [editing, setEditing] = useState<GateAdminItem | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Nowa brama
   const [newId, setNewId] = useState("");
   const [newName, setNewName] = useState("");
   const [newRingTimeout, setNewRingTimeout] = useState(45);
@@ -23,15 +26,28 @@ export function GatesView() {
   const [newFallback, setNewFallback] = useState(true);
   const [newMailbox, setNewMailbox] = useState(false);
 
+  // Zarządzanie wieloma przyciskami na wybranej bramie
+  const [btnGateId, setBtnGateId] = useState<string>("");
+  const [btnId, setBtnId] = useState("");
+  const [btnName, setBtnName] = useState("");
+  const [btnSerialHint, setBtnSerialHint] = useState("");
+  const [btnGroupIds, setBtnGroupIds] = useState<number[]>([]);
+  const [editingBtn, setEditingBtn] = useState<GateButtonItem | null>(null);
+
   const load = async () => {
     setError(null);
     try {
-      const [gList, cfg] = await Promise.all([
+      const [gList, grpList, cfg] = await Promise.all([
         apiRequest<GateAdminItem[]>("/api/admin/gates"),
+        apiRequest<GroupItem[]>("/api/admin/groups"),
         apiRequest<{ effective_central_url: string }>("/api/admin/settings"),
       ]);
       setGates(gList);
+      setGroups(grpList);
       setCentralUrl(cfg.effective_central_url);
+      if (gList.length > 0 && !btnGateId) {
+        setBtnGateId(gList[0].id);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Błąd pobierania bram");
     }
@@ -40,6 +56,9 @@ export function GatesView() {
   useEffect(() => {
     void load();
   }, []);
+
+  const toggleGroup = (list: number[], gid: number) =>
+    list.includes(gid) ? list.filter((x) => x !== gid) : [...list, gid];
 
   const handleCreate = async (ev: FormEvent) => {
     ev.preventDefault();
@@ -117,15 +136,70 @@ export function GatesView() {
     }
   };
 
+  const handleSaveButton = async (ev: FormEvent) => {
+    ev.preventDefault();
+    if (!btnGateId) return;
+    setError(null);
+    setFeedback(null);
+    try {
+      if (editingBtn) {
+        await apiRequest(`/api/admin/gates/${btnGateId}/buttons/${editingBtn.button_id}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            display_name: editingBtn.display_name.trim(),
+            serial_code_hint: editingBtn.serial_code_hint.trim().toUpperCase(),
+            group_ids: editingBtn.group_ids,
+          }),
+        });
+        setEditingBtn(null);
+        setFeedback("Zaktualizowano przycisk domofonu.");
+      } else {
+        await apiRequest(`/api/admin/gates/${btnGateId}/buttons`, {
+          method: "POST",
+          body: JSON.stringify({
+            button_id: btnId.trim().toLowerCase(),
+            display_name: btnName.trim(),
+            serial_code_hint: btnSerialHint.trim().toUpperCase(),
+            group_ids: btnGroupIds,
+          }),
+        });
+        setBtnId("");
+        setBtnName("");
+        setBtnSerialHint("");
+        setBtnGroupIds([]);
+        setFeedback("Dodano nowy przycisk odbiorcy na bramie.");
+      }
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Błąd zapisu przycisku bramy");
+    }
+  };
+
+  const handleDeleteButton = async (gateId: string, buttonId: string) => {
+    if (!window.confirm(`Usunąć przycisk '${buttonId}' z bramy '${gateId}'?`)) return;
+    try {
+      await apiRequest(`/api/admin/gates/${gateId}/buttons/${buttonId}`, {
+        method: "DELETE",
+      });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Błąd usuwania przycisku");
+    }
+  };
+
+  const currentBtnGate = gates.find((g) => g.id === btnGateId);
+  const currentButtons = currentBtnGate?.buttons || [];
+
   return (
     <div>
       <div className="page-header">
         <div>
-          <h2>Konfiguracja bram</h2>
-          <p>Zarządzaj jednostkami sprzętowymi przy furtkach, kluczami LAN i czasami rozłączania.</p>
+          <h2>Konfiguracja bram i przycisków domofonu</h2>
+          <p>Zarządzaj jednostkami sprzętowymi przy furtkach, kluczami LAN oraz wieloma przyciskami odbiorców.</p>
         </div>
       </div>
 
+      {feedback && <div className="alert alert-success">{feedback}</div>}
       {error && <div className="alert alert-error">{error}</div>}
 
       {secretReveal && (
@@ -161,8 +235,8 @@ export function GatesView() {
               <th>ID</th>
               <th>Nazwa</th>
               <th>Status</th>
-              <th>Timeout dzwonka</th>
-              <th>Auto-rozłączenie po otwarciu</th>
+              <th>Przyciski odbiorców</th>
+              <th>Auto-rozłączenie</th>
               <th>Skrzynka</th>
               <th>Akcje</th>
             </tr>
@@ -180,7 +254,14 @@ export function GatesView() {
                   </span>{" "}
                   {!g.enabled && <span className="badge badge-danger">Wyłączona</span>}
                 </td>
-                <td>{g.ring_timeout_sec} s</td>
+                <td>
+                  <span className="badge badge-info">Wszyscy (ogólny)</span>{" "}
+                  {(g.buttons || []).map((b) => (
+                    <span className="badge badge-neutral" key={b.button_id} style={{ marginRight: 4 }}>
+                      {b.display_name}
+                    </span>
+                  ))}
+                </td>
                 <td>{g.auto_hangup_after_open_sec} s</td>
                 <td>{g.mailbox_enabled ? "Aktywna" : "Wył."}</td>
                 <td>
@@ -289,6 +370,225 @@ export function GatesView() {
             </button>
           </div>
         </form>
+      )}
+
+      {/* Sekcja konfiguracji wielu przycisków (port szeregowy / odbiorcy na bramie) */}
+      {gates.length > 0 && (
+        <div className="card">
+          <h3>Przyciski domofonu i przypisani odbiorcy (port szeregowy UART + GPIO)</h3>
+          <p style={{ fontSize: 13.5, color: "var(--text-muted)" }}>
+            Każda brama posiada przycisk ogólny <strong>Wszyscy</strong> (fizyczny pin GPIO 13 oraz opcjonalny
+            kod <code>all_code</code> na porcie szeregowym) oraz dowolną liczbę przycisków dedykowanych
+            (np. <em>Pierwsze piętro</em>, <em>Drugie piętro</em>) wyzwalanych kodami z portu szeregowego.
+            Wszystkie pozostałe kody z portu szeregowego są automatycznie weryfikowane jako karty RFID w{" "}
+            <code>auth_server</code>.
+          </p>
+
+          <div className="tabs">
+            {gates.map((g) => (
+              <button
+                type="button"
+                key={g.id}
+                className={`tab-btn ${btnGateId === g.id ? "active" : ""}`}
+                onClick={() => {
+                  setBtnGateId(g.id);
+                  setEditingBtn(null);
+                }}
+              >
+                {g.display_name} ({g.id})
+              </button>
+            ))}
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th>ID przycisku (endpoint)</th>
+                <th>Opis / komentarz</th>
+                <th>Kod UART (12 HEX)</th>
+                <th>Domyślne grupy odbiorców</th>
+                <th>Akcje</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>
+                  <code>all</code> (domyślny)
+                </td>
+                <td>Przycisk ogólny (Wszyscy)</td>
+                <td>
+                  <code>GPIO pin 13 / all_code</code>
+                </td>
+                <td>Wg ogólnego harmonogramu bramy</td>
+                <td>—</td>
+              </tr>
+              {currentButtons.map((b) => (
+                <tr key={b.button_id}>
+                  <td>
+                    <code>{b.button_id}</code>
+                  </td>
+                  <td>
+                    <strong>{b.display_name}</strong>
+                  </td>
+                  <td>
+                    <code>{b.serial_code_hint || "—"}</code>
+                  </td>
+                  <td>
+                    {b.groups.length > 0 ? (
+                      b.groups.map((grp) => (
+                        <span className="badge badge-info" key={grp.id} style={{ marginRight: 4 }}>
+                          {grp.name}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="badge badge-warning">Brak grup (ustaw grupy lub regułę!)</span>
+                    )}
+                  </td>
+                  <td>
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setEditingBtn({ ...b })}
+                      >
+                        Edytuj
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() => void handleDeleteButton(btnGateId, b.button_id)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <form onSubmit={(e) => void handleSaveButton(e)} style={{ marginTop: 18 }}>
+            <h4 style={{ margin: "0 0 10px" }}>
+              {editingBtn
+                ? `Edycja przycisku: ${editingBtn.button_id}`
+                : "Dodaj dedykowany przycisk odbiorcy"}
+            </h4>
+            <div className="form-grid">
+              {!editingBtn && (
+                <div className="field">
+                  <label>Identyfikator przycisku (np. pietro_1, pietro_2)</label>
+                  <input
+                    type="text"
+                    required
+                    pattern="^[a-z0-9_-]{1,32}$"
+                    placeholder="np. pietro_1"
+                    value={btnId}
+                    onChange={(e) => setBtnId(e.target.value)}
+                  />
+                </div>
+              )}
+              <div className="field">
+                <label>Opis / komentarz odbiorcy</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="np. Pierwsze piętro"
+                  value={editingBtn ? editingBtn.display_name : btnName}
+                  onChange={(e) =>
+                    editingBtn
+                      ? setEditingBtn({ ...editingBtn, display_name: e.target.value })
+                      : setBtnName(e.target.value)
+                  }
+                />
+              </div>
+              <div className="field">
+                <label>Kod portu szeregowego 12 HEX (informacyjnie do configu bramy)</label>
+                <input
+                  type="text"
+                  placeholder="np. 000000000001"
+                  value={editingBtn ? editingBtn.serial_code_hint : btnSerialHint}
+                  onChange={(e) =>
+                    editingBtn
+                      ? setEditingBtn({ ...editingBtn, serial_code_hint: e.target.value })
+                      : setBtnSerialHint(e.target.value)
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label>
+                Domyślne grupy odbiorców tego przycisku (możesz też dodać dla niego osobne reguły godzinowe w zakładce Harmonogramy)
+              </label>
+              <div className="btn-row">
+                {groups
+                  .filter((grp) => grp.gate_ids.includes(btnGateId))
+                  .map((grp) => {
+                    const activeIds = editingBtn ? editingBtn.group_ids : btnGroupIds;
+                    return (
+                      <label className="checkbox-row" key={grp.id} style={{ marginRight: 14 }}>
+                        <input
+                          type="checkbox"
+                          checked={activeIds.includes(grp.id)}
+                          onChange={() =>
+                            editingBtn
+                              ? setEditingBtn({
+                                  ...editingBtn,
+                                  group_ids: toggleGroup(editingBtn.group_ids, grp.id),
+                                })
+                              : setBtnGroupIds(toggleGroup(btnGroupIds, grp.id))
+                          }
+                        />
+                        {grp.name}
+                      </label>
+                    );
+                  })}
+              </div>
+            </div>
+
+            <div className="btn-row">
+              <button type="submit" className="btn btn-primary btn-sm">
+                <Plus size={14} /> {editingBtn ? "Zapisz przycisk" : "Dodaj przycisk"}
+              </button>
+              {editingBtn && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setEditingBtn(null)}
+                >
+                  Anuluj
+                </button>
+              )}
+            </div>
+          </form>
+
+          {currentButtons.length > 0 && (
+            <div style={{ marginTop: 16 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 6 }}>
+                Gotowy fragment sekcji <code>serial_buttons</code> do pliku{" "}
+                <code>gate_client/config.local.json</code> na bramie „{btnGateId}”:
+              </div>
+              <pre className="code-block">
+                {JSON.stringify(
+                  {
+                    serial_buttons: {
+                      enabled: true,
+                      all_code: "WPISZ_KOD_12_HEX_DLA_WSZYSTKICH_LUB_NULL",
+                      all_comment: "Przycisk ogólny (wszyscy)",
+                      targets: currentButtons.map((b) => ({
+                        code: b.serial_code_hint || "WPISZ_KOD_12_HEX",
+                        target_id: b.button_id,
+                        comment: b.display_name,
+                      })),
+                    },
+                  },
+                  null,
+                  2
+                )}
+              </pre>
+            </div>
+          )}
+        </div>
       )}
 
       <form className="card" onSubmit={(e) => void handleCreate(e)}>

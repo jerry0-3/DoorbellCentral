@@ -75,9 +75,26 @@ CREATE TABLE IF NOT EXISTS device_groups (
     PRIMARY KEY (device_id, group_id)
 );
 
+CREATE TABLE IF NOT EXISTS gate_buttons (
+    gate_id TEXT NOT NULL REFERENCES gates(id) ON DELETE CASCADE,
+    button_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    serial_code_hint TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (gate_id, button_id)
+);
+
+CREATE TABLE IF NOT EXISTS gate_button_groups (
+    gate_id TEXT NOT NULL,
+    button_id TEXT NOT NULL,
+    group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    PRIMARY KEY (gate_id, button_id, group_id),
+    FOREIGN KEY (gate_id, button_id) REFERENCES gate_buttons(gate_id, button_id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS routing_rules (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     gate_id TEXT NOT NULL REFERENCES gates(id) ON DELETE CASCADE,
+    button_id TEXT DEFAULT NULL,
     name TEXT NOT NULL,
     priority INTEGER NOT NULL DEFAULT 10,
     days_json TEXT NOT NULL,
@@ -154,8 +171,18 @@ class Database:
         await self._conn.execute("PRAGMA journal_mode = WAL;")
         await self._conn.execute("PRAGMA foreign_keys = ON;")
         await self._conn.executescript(SCHEMA_SQL)
+        await self._run_migrations()
         await self._conn.commit()
         await self._bootstrap_settings(settings, seed_defaults=seed_defaults)
+
+    async def _run_migrations(self) -> None:
+        """Applies non-destructive schema upgrades on existing SQLite databases."""
+        async with self.conn.execute("PRAGMA table_info(routing_rules)") as cur:
+            cols = {row["name"] for row in await cur.fetchall()}
+        if "button_id" not in cols:
+            await self.conn.execute(
+                "ALTER TABLE routing_rules ADD COLUMN button_id TEXT DEFAULT NULL"
+            )
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -229,13 +256,13 @@ class Database:
             ],
         )
 
-        # Domyślne reguły routingu
+        # Domyślne reguły routingu (7 = polskie święta ustawowe)
         cur_r1 = await self.conn.execute(
             """
-            INSERT INTO routing_rules (gate_id, name, priority, days_json, start_time, end_time, notification_channel, enabled)
-            VALUES ('przod', 'Domownicy cała doba', 10, ?, '00:00', '23:59', 'ring_przod', 1)
+            INSERT INTO routing_rules (gate_id, button_id, name, priority, days_json, start_time, end_time, notification_channel, enabled)
+            VALUES ('przod', NULL, 'Domownicy cała doba', 10, ?, '00:00', '23:59', 'ring_przod', 1)
             """,
-            (json.dumps([0, 1, 2, 3, 4, 5, 6]),),
+            (json.dumps([0, 1, 2, 3, 4, 5, 6, 7]),),
         )
         await self.conn.execute(
             "INSERT INTO routing_steps (rule_id, step_order, delay_sec, group_id) VALUES (?, 0, 0, ?)",
@@ -244,8 +271,8 @@ class Database:
 
         cur_r2 = await self.conn.execute(
             """
-            INSERT INTO routing_rules (gate_id, name, priority, days_json, start_time, end_time, notification_channel, enabled)
-            VALUES ('tyl', 'Godziny pracy biura', 10, ?, '08:00', '16:00', 'ring_biznes', 1)
+            INSERT INTO routing_rules (gate_id, button_id, name, priority, days_json, start_time, end_time, notification_channel, enabled)
+            VALUES ('tyl', NULL, 'Godziny pracy biura (dni robocze)', 10, ?, '08:00', '16:00', 'ring_biznes', 1)
             """,
             (json.dumps([0, 1, 2, 3, 4]),),
         )
@@ -259,10 +286,10 @@ class Database:
 
         cur_r3 = await self.conn.execute(
             """
-            INSERT INTO routing_rules (gate_id, name, priority, days_json, start_time, end_time, notification_channel, enabled)
-            VALUES ('tyl', 'Po godzinach pracy', 20, ?, '00:00', '23:59', 'ring_tyl', 1)
+            INSERT INTO routing_rules (gate_id, button_id, name, priority, days_json, start_time, end_time, notification_channel, enabled)
+            VALUES ('tyl', NULL, 'Po godzinach pracy, weekendy i święta', 20, ?, '00:00', '23:59', 'ring_tyl', 1)
             """,
-            (json.dumps([0, 1, 2, 3, 4, 5, 6]),),
+            (json.dumps([0, 1, 2, 3, 4, 5, 6, 7]),),
         )
         await self.conn.execute(
             "INSERT INTO routing_steps (rule_id, step_order, delay_sec, group_id) VALUES (?, 0, 0, ?)",
@@ -758,6 +785,115 @@ class Database:
             return [dict(r) for r in await cur.fetchall()]
 
     # =====================================================================
+    # Gate Buttons (Multi-Button Intercom Recipients per Gate)
+    # =====================================================================
+
+    async def list_gate_buttons(self, gate_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if gate_id:
+            cur = await self.conn.execute(
+                "SELECT * FROM gate_buttons WHERE gate_id = ? ORDER BY button_id ASC",
+                (gate_id,),
+            )
+        else:
+            cur = await self.conn.execute(
+                "SELECT * FROM gate_buttons ORDER BY gate_id ASC, button_id ASC"
+            )
+        rows = await cur.fetchall()
+        await cur.close()
+
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            groups = await self._list_gate_button_groups(r["gate_id"], r["button_id"])
+            out.append(
+                {
+                    "gate_id": r["gate_id"],
+                    "button_id": r["button_id"],
+                    "display_name": r["display_name"],
+                    "serial_code_hint": r["serial_code_hint"],
+                    "group_ids": [g["id"] for g in groups],
+                    "groups": groups,
+                }
+            )
+        return out
+
+    async def get_gate_button(self, gate_id: str, button_id: str) -> Optional[Dict[str, Any]]:
+        async with self.conn.execute(
+            "SELECT * FROM gate_buttons WHERE gate_id = ? AND button_id = ?",
+            (gate_id, button_id),
+        ) as cur:
+            row = await cur.fetchone()
+            if not row:
+                return None
+        groups = await self._list_gate_button_groups(gate_id, button_id)
+        return {
+            "gate_id": row["gate_id"],
+            "button_id": row["button_id"],
+            "display_name": row["display_name"],
+            "serial_code_hint": row["serial_code_hint"],
+            "group_ids": [g["id"] for g in groups],
+            "groups": groups,
+        }
+
+    async def _list_gate_button_groups(
+        self, gate_id: str, button_id: str
+    ) -> List[Dict[str, Any]]:
+        async with self.conn.execute(
+            """
+            SELECT g.id, g.name
+            FROM gate_button_groups gbg
+            JOIN groups g ON g.id = gbg.group_id
+            WHERE gbg.gate_id = ? AND gbg.button_id = ?
+            ORDER BY g.id ASC
+            """,
+            (gate_id, button_id),
+        ) as cur:
+            return [dict(r) for r in await cur.fetchall()]
+
+    async def upsert_gate_button(
+        self,
+        gate_id: str,
+        button_id: str,
+        display_name: str,
+        serial_code_hint: str,
+        group_ids: List[int],
+    ) -> Dict[str, Any]:
+        await self.conn.execute(
+            """
+            INSERT INTO gate_buttons (gate_id, button_id, display_name, serial_code_hint)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(gate_id, button_id) DO UPDATE SET
+                display_name = excluded.display_name,
+                serial_code_hint = excluded.serial_code_hint
+            """,
+            (gate_id, button_id, display_name, serial_code_hint),
+        )
+        await self.conn.execute(
+            "DELETE FROM gate_button_groups WHERE gate_id = ? AND button_id = ?",
+            (gate_id, button_id),
+        )
+        for gid in sorted(set(group_ids)):
+            await self.conn.execute(
+                "INSERT INTO gate_button_groups (gate_id, button_id, group_id) VALUES (?, ?, ?)",
+                (gate_id, button_id, gid),
+            )
+        await self.conn.commit()
+        btn = await self.get_gate_button(gate_id, button_id)
+        assert btn is not None
+        return btn
+
+    async def delete_gate_button(self, gate_id: str, button_id: str) -> bool:
+        cur = await self.conn.execute(
+            "DELETE FROM gate_buttons WHERE gate_id = ? AND button_id = ?",
+            (gate_id, button_id),
+        )
+        await self.conn.execute(
+            "DELETE FROM routing_rules WHERE gate_id = ? AND button_id = ?",
+            (gate_id, button_id),
+        )
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    # =====================================================================
     # Routing Rules, Steps & Mailbox Routes
     # =====================================================================
 
@@ -781,6 +917,7 @@ class Database:
                 {
                     "id": r["id"],
                     "gate_id": r["gate_id"],
+                    "button_id": r["button_id"],
                     "name": r["name"],
                     "priority": r["priority"],
                     "days_of_week": json.loads(r["days_json"]),
@@ -807,14 +944,18 @@ class Database:
             return [dict(r) for r in await cur.fetchall()]
 
     async def create_routing_rule(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        btn_id = (data.get("button_id") or "").strip() or None
+        if btn_id == "all":
+            btn_id = None
         cur = await self.conn.execute(
             """
             INSERT INTO routing_rules (
-                gate_id, name, priority, days_json, start_time, end_time, notification_channel, enabled
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                gate_id, button_id, name, priority, days_json, start_time, end_time, notification_channel, enabled
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["gate_id"],
+                btn_id,
                 data["name"],
                 data["priority"],
                 json.dumps(data["days_of_week"]),
@@ -834,15 +975,19 @@ class Database:
     async def update_routing_rule(
         self, rule_id: int, data: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
+        btn_id = (data.get("button_id") or "").strip() or None
+        if btn_id == "all":
+            btn_id = None
         cur = await self.conn.execute(
             """
             UPDATE routing_rules SET
-                gate_id = ?, name = ?, priority = ?, days_json = ?,
+                gate_id = ?, button_id = ?, name = ?, priority = ?, days_json = ?,
                 start_time = ?, end_time = ?, notification_channel = ?, enabled = ?
             WHERE id = ?
             """,
             (
                 data["gate_id"],
+                btn_id,
                 data["name"],
                 data["priority"],
                 json.dumps(data["days_of_week"]),
@@ -971,15 +1116,17 @@ class Database:
     async def export_backup(self) -> Dict[str, Any]:
         gates = await self.list_gates()
         groups = await self.list_groups()
+        buttons = await self.list_gate_buttons()
         rules = await self.list_routing_rules()
         mailbox_map = {g["id"]: await self.get_mailbox_route_groups(g["id"]) for g in gates}
         public_settings = await self.get_public_settings()
         return {
-            "version": 1,
+            "version": 2,
             "exported_at": utc_now_iso(),
             "settings": public_settings,
             "gates": gates,
             "groups": groups,
+            "gate_buttons": buttons,
             "routing_rules": rules,
             "mailbox_routes": mailbox_map,
         }
@@ -1017,6 +1164,21 @@ class Database:
             group_name_to_id[name] = gid
             if "id" in grp:
                 old_id_to_new_id[int(grp["id"])] = gid
+
+        for btn in payload.get("gate_buttons") or []:
+            if await self.get_gate(btn["gate_id"]):
+                mapped_gids = [
+                    old_id_to_new_id[int(og)]
+                    for og in (btn.get("group_ids") or [])
+                    if int(og) in old_id_to_new_id
+                ]
+                await self.upsert_gate_button(
+                    btn["gate_id"],
+                    btn["button_id"],
+                    btn.get("display_name", btn["button_id"]),
+                    btn.get("serial_code_hint", ""),
+                    mapped_gids,
+                )
 
         if "routing_rules" in payload and isinstance(payload["routing_rules"], list):
             await self.conn.execute("DELETE FROM routing_rules")

@@ -33,6 +33,10 @@ class CallSession:
     state: str  # RINGING | CLAIMED | TRANSFERRING | PREVIEW
     room_name: str
     notification_channel: str
+    button_id: Optional[str] = None
+    target_name: Optional[str] = None
+    allowed_ring_device_ids: Set[str] = field(default_factory=set)
+    enforce_recipient_filter: bool = False
     started_at: str = field(default_factory=utc_now_iso)
     owner_device_id: Optional[str] = None
     owner_name: Optional[str] = None
@@ -164,11 +168,33 @@ class CallCoordinator:
         self,
         gate_id: str,
         snapshot_bytes: Optional[bytes] = None,
+        button_id: Optional[str] = None,
+        button_label: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Handles a physical doorbell press (or admin/CLI simulated ring) on `gate_id`."""
+        """
+        Handles a physical doorbell press on `gate_id`.
+        `button_id=None` (or `'all'`) triggers a general ring; any other `button_id`
+        triggers a targeted multi-button ring (e.g. 'pietro_1').
+        """
         gate = await self.db.get_gate(gate_id)
         if not gate or not gate["enabled"]:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown or disabled gate")
+
+        norm_btn = (button_id or "").strip() or None
+        if norm_btn == "all":
+            norm_btn = None
+
+        if norm_btn is not None:
+            existing_btn = await self.db.get_gate_button(gate_id, norm_btn)
+            if existing_btn is None:
+                # Automatyczna rejestracja nowego przycisku z bramy, aby od razu pojawił się w Panelu Admina
+                await self.db.upsert_gate_button(
+                    gate_id=gate_id,
+                    button_id=norm_btn,
+                    display_name=(button_label or "").strip() or norm_btn,
+                    serial_code_hint="",
+                    group_ids=[],
+                )
 
         lock = self._get_lock(gate_id)
         wave0_endpoints: List[str] = []
@@ -192,23 +218,41 @@ class CallCoordinator:
                     return {
                         "call_id": existing.call_id,
                         "gate_id": gate_id,
+                        "button_id": existing.button_id,
                         "state": existing.state,
                         "deduplicated": True,
                     }
 
-            plan = await resolve_routing_plan(self.db, gate_id)
+            plan = await resolve_routing_plan(
+                self.db,
+                gate_id,
+                button_id=norm_btn,
+                button_label=button_label,
+            )
             call_id = str(uuid.uuid4())
             room_name = f"call_{gate_id}_{call_id[:8]}"
             if snapshot_bytes:
                 self._store_snapshot(call_id, snapshot_bytes)
 
+            display_title = (
+                f"{gate['display_name']} — {plan.target_display_name}"
+                if plan.target_display_name
+                else gate["display_name"]
+            )
+            planned_ids = {d["id"] for w in plan.waves for d in w.devices}
+            enforce_filter = (norm_btn is not None) or (len(planned_ids) > 0)
+
             session = CallSession(
                 call_id=call_id,
                 gate_id=gate_id,
-                gate_name=gate["display_name"],
+                gate_name=display_title,
                 state="RINGING",
                 room_name=room_name,
                 notification_channel=plan.notification_channel,
+                button_id=norm_btn,
+                target_name=plan.target_display_name,
+                allowed_ring_device_ids=planned_ids,
+                enforce_recipient_filter=enforce_filter,
             )
             self._active_sessions[gate_id] = session
             self._remember_call_gate(call_id, gate_id)
@@ -219,7 +263,9 @@ class CallCoordinator:
                 "event": "RING",
                 "call_id": call_id,
                 "gate_id": gate_id,
-                "gate_name": gate["display_name"],
+                "gate_name": display_title,
+                "button_id": norm_btn,
+                "target_name": plan.target_display_name,
                 "channel": plan.notification_channel,
                 "snapshot_url": snapshot_url,
                 "timestamp": session.started_at,
@@ -250,7 +296,10 @@ class CallCoordinator:
                 gate_id=gate_id,
                 call_id=call_id,
                 details={
+                    "button_id": norm_btn or "all",
+                    "target_name": plan.target_display_name,
                     "rule": plan.matched_rule_name,
+                    "holiday": plan.holiday_name,
                     "channel": plan.notification_channel,
                     "has_snapshot": bool(snapshot_bytes),
                     "wave0_devices": len(wave0_endpoints),
@@ -263,6 +312,8 @@ class CallCoordinator:
         return {
             "call_id": call_id,
             "gate_id": gate_id,
+            "button_id": norm_btn,
+            "target_name": plan.target_display_name,
             "state": "RINGING",
             "deduplicated": False,
         }
@@ -368,6 +419,13 @@ class CallCoordinator:
                             "error": "not_transfer_target",
                             "message": "Połączenie jest przekazywane do innego domownika",
                         },
+                    )
+
+            if session.state == "RINGING" and session.enforce_recipient_filter:
+                if device["device_id"] not in session.allowed_ring_device_ids:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="To połączenie jest skierowane do innej grupy odbiorców",
                     )
 
             was_ringing = session.state == "RINGING"
@@ -480,6 +538,14 @@ class CallCoordinator:
 
             # SCENARIUSZ A: Stan RINGING (otwarcie bezpośrednio z powiadomienia — zero WebRTC!)
             if session.state == "RINGING":
+                if (
+                    session.enforce_recipient_filter
+                    and device["device_id"] not in session.allowed_ring_device_ids
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="To połączenie jest skierowane do innej grupy odbiorców",
+                    )
                 await self.gate_hub.send_command(
                     gate_id,
                     {"cmd": "unlock", "call_id": call_id, "actor": device["user_name"]},

@@ -1,6 +1,6 @@
 # Plan przebudowy systemu domofonu (Wariant B: Centrala FSM + UnifiedPush + LiveKit WebRTC)
 
-> **Status dokumentu**: Wersja 2.1 (uwzględniony zewnętrzny broker NTFY oraz dostęp per brama zamiast uprawnienia `can_preview` — gotowy do akceptacji).
+> **Status dokumentu**: Wersja 2.2 (dodana obsługa polskich świąt ustawowych, wielu przycisków domofonu na porcie szeregowym UART + endpointy/routing per przycisk, podgląd i potwierdzenie haseł oraz czas lokalny w Panelu Admina).
 > **Lokalizacja stała**: `DoorbellCentral/OVERHAUL_PLAN.md`
 
 ---

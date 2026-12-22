@@ -87,18 +87,14 @@ async def gate_control_websocket(
         await db.log_event("GATE_DISCONNECTED", gate_id=gate_id)
 
 
-@router.post("/gates/{gate_id}/ring")
-async def gate_ring(
-    gate_id: str,
+async def _extract_ring_request_data(
     request: Request,
-    _gate: Dict[str, Any] = Depends(verify_gate_header),
-    coordinator: CallCoordinator = Depends(get_coordinator),
-) -> Dict[str, Any]:
-    """
-    Triggered when the physical doorbell button is pressed at `gate_id`.
-    Accepts multipart/form-data with optional 'snapshot' JPEG file, raw image/jpeg, or empty body.
-    """
+    query_label: Optional[str] = None,
+) -> tuple[Optional[bytes], Optional[str], Optional[str]]:
+    """Extracts optional JPEG snapshot, target button_id, and human label from a gate ring request."""
     snapshot_bytes: Optional[bytes] = None
+    form_target: Optional[str] = None
+    form_label: Optional[str] = query_label
     content_type = (request.headers.get("content-type") or "").lower()
 
     if "multipart/form-data" in content_type:
@@ -108,12 +104,68 @@ async def gate_ring(
             raw = await upload.read()  # type: ignore[misc]
             if raw:
                 snapshot_bytes = bytes(raw)
+        if isinstance(form.get("target"), str):
+            form_target = str(form.get("target")).strip() or None
+        if not form_label and isinstance(form.get("label"), str):
+            form_label = str(form.get("label")).strip() or None
     elif "image/jpeg" in content_type:
         raw_body = await request.body()
         if raw_body:
             snapshot_bytes = raw_body
+    elif "application/json" in content_type:
+        body = await request.json()
+        if isinstance(body, dict):
+            if isinstance(body.get("target"), str):
+                form_target = body["target"].strip() or None
+            if not form_label and isinstance(body.get("label"), str):
+                form_label = body["label"].strip() or None
 
-    return await coordinator.trigger_ring(gate_id, snapshot_bytes=snapshot_bytes)
+    return snapshot_bytes, form_target, form_label
+
+
+@router.post("/gates/{gate_id}/ring")
+async def gate_ring(
+    gate_id: str,
+    request: Request,
+    target: Optional[str] = None,
+    label: Optional[str] = None,
+    _gate: Dict[str, Any] = Depends(verify_gate_header),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> Dict[str, Any]:
+    """
+    Triggered when the general physical doorbell button (or serial 'all' code) is pressed at `gate_id`.
+    Also accepts optional `target` & `label` via query/form/JSON.
+    """
+    snapshot_bytes, form_target, eff_label = await _extract_ring_request_data(request, label)
+    return await coordinator.trigger_ring(
+        gate_id,
+        snapshot_bytes=snapshot_bytes,
+        button_id=target or form_target,
+        button_label=eff_label,
+    )
+
+
+@router.post("/gates/{gate_id}/ring/{target_id}")
+async def gate_ring_targeted(
+    gate_id: str,
+    target_id: str,
+    request: Request,
+    label: Optional[str] = None,
+    _gate: Dict[str, Any] = Depends(verify_gate_header),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> Dict[str, Any]:
+    """
+    Dedicated multi-button endpoint triggered when a serial port button code is pressed at `gate_id`:
+      - `/internal/gates/{gate_id}/ring/all` -> general ring to all configured schedule recipients
+      - `/internal/gates/{gate_id}/ring/{target_id}` -> targeted ring (e.g. `pietro_1`, `pietro_2`)
+    """
+    snapshot_bytes, _, eff_label = await _extract_ring_request_data(request, label)
+    return await coordinator.trigger_ring(
+        gate_id,
+        snapshot_bytes=snapshot_bytes,
+        button_id=target_id,
+        button_label=eff_label,
+    )
 
 
 @router.post("/gates/{gate_id}/mailbox")

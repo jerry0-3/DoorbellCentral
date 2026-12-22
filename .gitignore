@@ -18,6 +18,7 @@ build/
 node_modules/
 frontend/dist/
 frontend/.vite/
+*.tsbuildinfo
 backend/app/static/
 
 # Runtime data & secrets

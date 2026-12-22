@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Bell, Mail, RefreshCw, Unlock } from "lucide-react";
 import { apiRequest } from "../api";
 import { DashboardData } from "../types";
+import { formatLocalDateTime } from "../utils";
 
 export function DashboardView() {
   const [data, setData] = useState<DashboardData | null>(null);
@@ -47,15 +48,21 @@ export function DashboardView() {
     }
   };
 
-  const triggerTestRing = async (gateId: string) => {
+  const triggerTestRing = async (gateId: string, buttonId?: string) => {
     setFeedback(null);
     setError(null);
     try {
-      const res = await apiRequest<{ call_id: string }>(
+      const res = await apiRequest<{ call_id: string; target_name?: string | null }>(
         `/api/admin/gates/${gateId}/test-ring`,
-        { method: "POST" }
+        {
+          method: "POST",
+          body: JSON.stringify({ button_id: buttonId ?? null }),
+        }
       );
-      setFeedback(`Uruchomiono symulowany dzwonek na bramie '${gateId}' (sesja ${res.call_id.slice(0, 8)}).`);
+      const label = res.target_name ? ` → ${res.target_name}` : " (Wszyscy)";
+      setFeedback(
+        `Uruchomiono symulowany dzwonek na bramie '${gateId}'${label} (sesja ${res.call_id.slice(0, 8)}).`
+      );
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Błąd symulacji dzwonka");
@@ -124,6 +131,7 @@ export function DashboardView() {
                     {g.active_call ? (
                       <span className="badge badge-warning">
                         {g.active_call.state}
+                        {g.active_call.target_name ? ` → ${g.active_call.target_name}` : ""}
                         {g.active_call.owner_name ? ` (${g.active_call.owner_name})` : ""}
                       </span>
                     ) : (
@@ -155,8 +163,17 @@ export function DashboardView() {
                     className="btn btn-secondary btn-sm"
                     onClick={() => void triggerTestRing(g.id)}
                   >
-                    <Bell size={14} /> Symuluj dzwonek
+                    <Bell size={14} /> Symuluj dzwonek (Wszyscy)
                   </button>
+                  {(g.buttons || []).map((b) => (
+                    <button
+                      key={b.button_id}
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void triggerTestRing(g.id, b.button_id)}
+                    >
+                      <Bell size={13} /> {b.display_name}
+                    </button>
+                  ))}
                 </div>
               </div>
             ))}
@@ -170,7 +187,7 @@ export function DashboardView() {
               <table>
                 <thead>
                   <tr>
-                    <th>Czas (UTC)</th>
+                    <th>Czas (lokalny)</th>
                     <th>Brama</th>
                     <th>Zdarzenie</th>
                     <th>Użytkownik</th>
@@ -179,7 +196,7 @@ export function DashboardView() {
                 <tbody>
                   {data.recent_logs.map((log) => (
                     <tr key={log.id}>
-                      <td>{log.timestamp.replace("T", " ").replace("+00:00", "")}</td>
+                      <td title={log.timestamp}>{formatLocalDateTime(log.timestamp)}</td>
                       <td>{log.gate_id ?? "—"}</td>
                       <td>
                         <span className="badge badge-neutral">{log.event_type}</span>

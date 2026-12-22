@@ -290,6 +290,7 @@ body {
 .field input[type="password"],
 .field input[type="number"],
 .field input[type="time"],
+.field input[type="date"],
 .field select {
   padding: 8px 11px;
   border: 1px solid var(--border);
@@ -297,6 +298,43 @@ body {
   font-size: 14px;
   background: #ffffff;
   color: var(--text);
+}
+
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input-wrap .password-input-field {
+  width: 100%;
+  padding-right: 38px;
+}
+
+.password-eye-btn {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.password-eye-btn:hover {
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+.day-pill.holiday-pill.selected {
+  background: #b91c1c;
+  border-color: #b91c1c;
+  color: #ffffff;
 }
 
 .checkbox-row {
