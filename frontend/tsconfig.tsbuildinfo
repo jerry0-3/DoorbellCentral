@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/types.ts","./src/test/adminapp.test.tsx","./src/test/setup.ts","./src/views/dashboardview.tsx","./src/views/devicesview.tsx","./src/views/gatesview.tsx","./src/views/groupsview.tsx","./src/views/routingview.tsx","./src/views/settingsandlogsview.tsx"],"version":"5.6.3"}

@@ -1,0 +1,1 @@
+"""DoorbellCentral FastAPI backend package."""

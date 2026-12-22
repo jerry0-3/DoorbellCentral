@@ -1,0 +1,39 @@
+services:
+  centrala:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: doorbell_central
+    restart: unless-stopped
+    environment:
+      - DATABASE_PATH=/data/central.db
+      - CENTRAL_LAN_IP=${CENTRAL_LAN_IP:-10.47.34.46}
+      - CENTRAL_PORT=${CENTRAL_PORT:-8000}
+      - ADMIN_INITIAL_PASSWORD=${ADMIN_INITIAL_PASSWORD:-changeme_admin}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-doorbell_lk_key}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-doorbell_lk_secret_replace_with_32_random_chars}
+      - LIVEKIT_PORT=${LIVEKIT_PORT:-7880}
+      - NTFY_BROKER_URL=${NTFY_BROKER_URL:-http://10.47.34.96:8080}
+    ports:
+      - "${CENTRAL_PORT:-8000}:8000"
+    volumes:
+      - ./data:/data
+
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: doorbell_livekit
+    restart: unless-stopped
+    command: >
+      --config /etc/livekit.yaml
+      --node-ip ${CENTRAL_LAN_IP:-10.47.34.46}
+    environment:
+      - "LIVEKIT_KEYS=${LIVEKIT_API_KEY:-doorbell_lk_key}: ${LIVEKIT_API_SECRET:-doorbell_lk_secret_replace_with_32_random_chars}"
+      - LIVEKIT_WEBHOOK_API_KEY=${LIVEKIT_API_KEY:-doorbell_lk_key}
+    ports:
+      - "${LIVEKIT_PORT:-7880}:7880"
+      - "7881:7881"
+      - "50000-50060:50000-50060/udp"
+    volumes:
+      - ./livekit.yaml:/etc/livekit.yaml:ro
+    depends_on:
+      - centrala

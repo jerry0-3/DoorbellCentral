@@ -1,0 +1,603 @@
+"""Admin Panel REST API for full database-driven management of DoorbellCentral."""
+
+import sqlite3
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+
+from app.api.deps import (
+    ADMIN_COOKIE_NAME,
+    get_coordinator,
+    get_db,
+    get_gate_hub,
+    get_push,
+    require_admin,
+)
+from app.db import Database
+from app.fsm import CallCoordinator
+from app.gate_hub import GateConnectionHub
+from app.models import (
+    AdminLoginRequest,
+    AdminPasswordChangeRequest,
+    BackupImportRequest,
+    DeviceAdminUpdateRequest,
+    GateCreateRequest,
+    GateUpdateRequest,
+    GroupUpsertRequest,
+    MailboxRoutesUpdateRequest,
+    PairingTokenCreateRequest,
+    RoutingRuleUpsertRequest,
+    RoutingSimulateRequest,
+    SystemSettingsUpdateRequest,
+)
+from app.push import UnifiedPushDispatcher
+from app.routing import resolve_routing_plan
+from app.security import create_admin_jwt, hash_password, verify_password
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+
+# =====================================================================
+# Authentication & Session
+# =====================================================================
+
+@router.post("/login")
+async def admin_login(
+    req: AdminLoginRequest,
+    response: Response,
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    stored_hash = await db.get_setting("admin_password_hash")
+    if not verify_password(req.password, stored_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Nieprawidłowe hasło administratora",
+        )
+    jwt_secret = await db.get_setting("admin_jwt_secret")
+    token = create_admin_jwt(jwt_secret, ttl_hours=168)
+    response.set_cookie(
+        key=ADMIN_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=168 * 3600,
+        path="/",
+    )
+    return {"status": "ok", "token": token}
+
+
+@router.post("/logout")
+async def admin_logout(response: Response) -> Dict[str, str]:
+    response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
+    return {"status": "ok"}
+
+
+@router.get("/me")
+async def admin_me(_admin: bool = Depends(require_admin)) -> Dict[str, Any]:
+    return {"authenticated": True, "role": "admin"}
+
+
+# =====================================================================
+# Dashboard
+# =====================================================================
+
+@router.get("/dashboard")
+async def get_dashboard(
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+    gate_hub: GateConnectionHub = Depends(get_gate_hub),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> Dict[str, Any]:
+    gates = await db.list_gates()
+    devices = await db.list_devices()
+    groups = await db.list_groups()
+    recent_logs = await db.list_event_logs(limit=20)
+
+    gate_cards = []
+    for g in gates:
+        gid = g["id"]
+        active = coordinator.get_active_session(gid)
+        gate_cards.append(
+            {
+                **g,
+                "online": gate_hub.is_online(gid),
+                "last_seen_at": gate_hub.get_last_seen(gid),
+                "mailbox_group_ids": await db.get_mailbox_route_groups(gid),
+                "active_call": (
+                    {
+                        "call_id": active.call_id,
+                        "state": active.state,
+                        "owner_name": active.owner_name,
+                        "started_at": active.started_at,
+                    }
+                    if active
+                    else None
+                ),
+            }
+        )
+
+    return {
+        "gates": gate_cards,
+        "stats": {
+            "total_gates": len(gates),
+            "online_gates": sum(1 for g in gate_cards if g["online"]),
+            "total_devices": len(devices),
+            "active_devices": sum(1 for d in devices if d["enabled"]),
+            "total_groups": len(groups),
+            "gates_with_mail": sum(
+                1 for g in gates if g["mailbox_enabled"] and g["mailbox_has_mail"]
+            ),
+        },
+        "recent_logs": recent_logs,
+        "central_base_url": await coordinator.get_effective_base_url(),
+        "ntfy_broker_url": await db.get_setting("ntfy_broker_url"),
+    }
+
+
+# =====================================================================
+# Gates Management & Live Diagnostics
+# =====================================================================
+
+@router.get("/gates")
+async def admin_list_gates(
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+    gate_hub: GateConnectionHub = Depends(get_gate_hub),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> List[Dict[str, Any]]:
+    gates = await db.list_gates()
+    out = []
+    for g in gates:
+        gid = g["id"]
+        active = coordinator.get_active_session(gid)
+        out.append(
+            {
+                **g,
+                "online": gate_hub.is_online(gid),
+                "last_seen_at": gate_hub.get_last_seen(gid),
+                "mailbox_group_ids": await db.get_mailbox_route_groups(gid),
+                "active_call": (
+                    {
+                        "call_id": active.call_id,
+                        "state": active.state,
+                        "owner_name": active.owner_name,
+                        "started_at": active.started_at,
+                    }
+                    if active
+                    else None
+                ),
+            }
+        )
+    return out
+
+
+@router.post("/gates", status_code=status.HTTP_201_CREATED)
+async def admin_create_gate(
+    req: GateCreateRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    if await db.get_gate(req.id):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Brama o ID '{req.id}' już istnieje",
+        )
+    gate, raw_secret = await db.create_gate(req.model_dump())
+    await db.log_event("ADMIN_GATE_CREATED", gate_id=req.id)
+    return {"gate": gate, "shared_secret": raw_secret}
+
+
+@router.put("/gates/{gate_id}")
+async def admin_update_gate(
+    gate_id: str,
+    req: GateUpdateRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    updated = await db.update_gate(gate_id, req.model_dump())
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    return updated
+
+
+@router.post("/gates/{gate_id}/rotate-secret")
+async def admin_rotate_gate_secret(
+    gate_id: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, str]:
+    new_secret = await db.rotate_gate_secret(gate_id)
+    if not new_secret:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    await db.log_event("ADMIN_GATE_SECRET_ROTATED", gate_id=gate_id)
+    return {"gate_id": gate_id, "shared_secret": new_secret}
+
+
+@router.delete("/gates/{gate_id}")
+async def admin_delete_gate(
+    gate_id: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, str]:
+    if not await db.delete_gate(gate_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    await db.log_event("ADMIN_GATE_DELETED", gate_id=gate_id)
+    return {"status": "deleted"}
+
+
+@router.post("/gates/{gate_id}/test-unlock")
+async def admin_test_gate_unlock(
+    gate_id: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+    gate_hub: GateConnectionHub = Depends(get_gate_hub),
+) -> Dict[str, Any]:
+    gate = await db.get_gate(gate_id)
+    if not gate:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    sent = await gate_hub.send_command(
+        gate_id, {"cmd": "unlock", "call_id": None, "actor": "Panel Admina"}
+    )
+    await db.log_event("ADMIN_TEST_UNLOCK", gate_id=gate_id, actor_name="Admin", details={"sent": sent})
+    return {"status": "ok", "gate_online": sent}
+
+
+@router.post("/gates/{gate_id}/test-ring")
+async def admin_test_gate_ring(
+    gate_id: str,
+    _admin: bool = Depends(require_admin),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> Dict[str, Any]:
+    return await coordinator.trigger_ring(gate_id, snapshot_bytes=None)
+
+
+# =====================================================================
+# User Groups & Gate Access (`group_gates`)
+# =====================================================================
+
+@router.get("/groups")
+async def admin_list_groups(
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> List[Dict[str, Any]]:
+    return await db.list_groups()
+
+
+@router.post("/groups", status_code=status.HTTP_201_CREATED)
+async def admin_create_group(
+    req: GroupUpsertRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        return await db.create_group(
+            req.name, req.description, req.can_open_without_ring, req.gate_ids
+        )
+    except sqlite3.IntegrityError as err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Grupa o takiej nazwie już istnieje lub wskazano nieistniejącą bramę",
+        ) from err
+
+
+@router.put("/groups/{group_id}")
+async def admin_update_group(
+    group_id: int,
+    req: GroupUpsertRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    try:
+        updated = await db.update_group(
+            group_id, req.name, req.description, req.can_open_without_ring, req.gate_ids
+        )
+    except sqlite3.IntegrityError as err:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Konflikt nazwy grupy lub przypisanych bram",
+        ) from err
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grupa nie istnieje")
+    return updated
+
+
+@router.delete("/groups/{group_id}")
+async def admin_delete_group(
+    group_id: int,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, str]:
+    if not await db.delete_group(group_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grupa nie istnieje")
+    return {"status": "deleted"}
+
+
+# =====================================================================
+# Devices & Pairing Codes (QR Payload)
+# =====================================================================
+
+@router.get("/devices")
+async def admin_list_devices(
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> List[Dict[str, Any]]:
+    return await db.list_devices()
+
+
+@router.put("/devices/{device_id}")
+async def admin_update_device(
+    device_id: str,
+    req: DeviceAdminUpdateRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    updated = await db.update_device_admin(
+        device_id, req.user_name, req.enabled, req.group_ids
+    )
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Urządzenie nie istnieje")
+    return updated
+
+
+@router.delete("/devices/{device_id}")
+async def admin_delete_device(
+    device_id: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, str]:
+    if not await db.delete_device(device_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Urządzenie nie istnieje")
+    return {"status": "deleted"}
+
+
+@router.post("/devices/{device_id}/test-push")
+async def admin_test_device_push(
+    device_id: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+    push: UnifiedPushDispatcher = Depends(get_push),
+) -> Dict[str, Any]:
+    device = await db.get_device_with_permissions(device_id)
+    if not device:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Urządzenie nie istnieje")
+    delivered = await push.send_one(
+        device["up_endpoint"],
+        {
+            "event": "TEST",
+            "message": f"Test połączenia UnifiedPush dla {device['user_name']}",
+        },
+    )
+    return {"status": "ok", "delivered": delivered}
+
+
+@router.get("/pairing-tokens")
+async def admin_list_pairing_tokens(
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> List[Dict[str, Any]]:
+    tokens = await db.list_pairing_tokens()
+    base_url = await coordinator.get_effective_base_url()
+    ntfy_url = await db.get_setting("ntfy_broker_url")
+    for t in tokens:
+        t["qr_payload"] = {
+            "central_url": base_url,
+            "pairing_code": t["code"],
+            "suggested_name": t["suggested_user_name"],
+            "ntfy_url": ntfy_url,
+        }
+    return tokens
+
+
+@router.post("/pairing-tokens", status_code=status.HTTP_201_CREATED)
+async def admin_create_pairing_token(
+    req: PairingTokenCreateRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> Dict[str, Any]:
+    token = await db.create_pairing_token(
+        req.suggested_user_name, req.group_ids, req.ttl_minutes
+    )
+    base_url = await coordinator.get_effective_base_url()
+    ntfy_url = await db.get_setting("ntfy_broker_url")
+    token["qr_payload"] = {
+        "central_url": base_url,
+        "pairing_code": token["code"],
+        "suggested_name": token["suggested_user_name"],
+        "ntfy_url": ntfy_url,
+    }
+    return token
+
+
+@router.delete("/pairing-tokens/{code}")
+async def admin_delete_pairing_token(
+    code: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, str]:
+    if not await db.delete_pairing_token(code):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kod nie istnieje")
+    return {"status": "deleted"}
+
+
+# =====================================================================
+# Routing Rules, Mailbox Routes & Schedule Simulator
+# =====================================================================
+
+@router.get("/routing-rules")
+async def admin_list_routing_rules(
+    gate_id: Optional[str] = Query(default=None),
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> List[Dict[str, Any]]:
+    return await db.list_routing_rules(gate_id)
+
+
+@router.post("/routing-rules", status_code=status.HTTP_201_CREATED)
+async def admin_create_routing_rule(
+    req: RoutingRuleUpsertRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    if not await db.get_gate(req.gate_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    return await db.create_routing_rule(req.model_dump())
+
+
+@router.put("/routing-rules/{rule_id}")
+async def admin_update_routing_rule(
+    rule_id: int,
+    req: RoutingRuleUpsertRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    updated = await db.update_routing_rule(rule_id, req.model_dump())
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reguła nie istnieje")
+    return updated
+
+
+@router.delete("/routing-rules/{rule_id}")
+async def admin_delete_routing_rule(
+    rule_id: int,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, str]:
+    if not await db.delete_routing_rule(rule_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reguła nie istnieje")
+    return {"status": "deleted"}
+
+
+@router.get("/gates/{gate_id}/mailbox-routes")
+async def admin_get_mailbox_routes(
+    gate_id: str,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    return {"gate_id": gate_id, "group_ids": await db.get_mailbox_route_groups(gate_id)}
+
+
+@router.put("/gates/{gate_id}/mailbox-routes")
+async def admin_set_mailbox_routes(
+    gate_id: str,
+    req: MailboxRoutesUpdateRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    if not await db.get_gate(gate_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    group_ids = await db.set_mailbox_route_groups(gate_id, req.group_ids)
+    return {"gate_id": gate_id, "group_ids": group_ids}
+
+
+@router.post("/routing/simulate")
+async def admin_simulate_routing(
+    req: RoutingSimulateRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    if not await db.get_gate(req.gate_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
+    plan = await resolve_routing_plan(
+        db,
+        req.gate_id,
+        day_of_week=req.day_of_week,
+        time_hhmm=req.time_hhmm,
+    )
+    return {
+        "gate_id": plan.gate_id,
+        "matched_rule_id": plan.matched_rule_id,
+        "matched_rule_name": plan.matched_rule_name,
+        "notification_channel": plan.notification_channel,
+        "waves": [
+            {
+                "delay_sec": w.delay_sec,
+                "group_id": w.group_id,
+                "group_name": w.group_name,
+                "devices": [
+                    {"device_id": d["id"], "user_name": d["user_name"]}
+                    for d in w.devices
+                ],
+            }
+            for w in plan.waves
+        ],
+    }
+
+
+# =====================================================================
+# Global Settings, Password Change, Backup & Event Logs
+# =====================================================================
+
+@router.get("/settings")
+async def admin_get_settings(
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> Dict[str, Any]:
+    settings_dict = await db.get_public_settings()
+    settings_dict["effective_central_url"] = await coordinator.get_effective_base_url()
+    return settings_dict
+
+
+@router.put("/settings")
+async def admin_update_settings(
+    req: SystemSettingsUpdateRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+    coordinator: CallCoordinator = Depends(get_coordinator),
+) -> Dict[str, Any]:
+    await db.set_setting("open_policy", req.open_policy)
+    await db.set_setting("lease_ttl_sec", str(req.lease_ttl_sec))
+    await db.set_setting("ntfy_broker_url", req.ntfy_broker_url.strip().rstrip("/"))
+    await db.set_setting("central_public_url", req.central_public_url.strip().rstrip("/"))
+    out = await db.get_public_settings()
+    out["effective_central_url"] = await coordinator.get_effective_base_url()
+    return out
+
+
+@router.post("/settings/password")
+async def admin_change_password(
+    req: AdminPasswordChangeRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, str]:
+    stored_hash = await db.get_setting("admin_password_hash")
+    if not verify_password(req.current_password, stored_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Aktualne hasło jest nieprawidłowe",
+        )
+    await db.set_setting("admin_password_hash", hash_password(req.new_password))
+    await db.log_event("ADMIN_PASSWORD_CHANGED", actor_name="Admin")
+    return {"status": "ok"}
+
+
+@router.get("/backup/export")
+async def admin_export_backup(
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    return await db.export_backup()
+
+
+@router.post("/backup/import")
+async def admin_import_backup(
+    req: BackupImportRequest,
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> Dict[str, Any]:
+    await db.import_backup(req.data)
+    await db.log_event("ADMIN_BACKUP_IMPORTED", actor_name="Admin")
+    return {"status": "ok"}
+
+
+@router.get("/logs")
+async def admin_list_logs(
+    gate_id: Optional[str] = Query(default=None),
+    event_type: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    _admin: bool = Depends(require_admin),
+    db: Database = Depends(get_db),
+) -> List[Dict[str, Any]]:
+    return await db.list_event_logs(gate_id=gate_id, event_type=event_type, limit=limit)
