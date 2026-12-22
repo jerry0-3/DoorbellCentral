@@ -43,3 +43,7 @@ services:
       - doorbell_central_net
     depends_on:
       - centrala
+
+networks:
+  doorbell_central_net:
+    driver: bridge
