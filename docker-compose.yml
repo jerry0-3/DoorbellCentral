@@ -21,7 +21,7 @@ services:
     volumes:
       - ./data:/data
     networks:
-      - doorbell_central_net
+      - _net
 
   livekit:
     image: livekit/livekit-server:latest
@@ -40,12 +40,12 @@ services:
     volumes:
       - ./livekit.yaml:/etc/livekit.yaml:ro
     networks:
-      - doorbell_central_net
+      - _net
     depends_on:
       - centrala
 
 networks:
-  doorbell_central_net:
+  _net:
     driver: bridge
     ipam:
       driver: default
