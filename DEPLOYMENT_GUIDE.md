@@ -1,4 +1,4 @@
-# Instrukcja Wdrożenia Systemu Domofonu (Wariant B — Krok po Kroku)
+# Instrukcja Wdrożenia Systemu Domofonu
 
 Niniejsza instrukcja przeprowadza przez uruchomienie wszystkich przebudowanych komponentów w docelowej sieci LAN.
 

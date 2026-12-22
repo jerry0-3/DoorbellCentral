@@ -1,4 +1,4 @@
-# DoorbellCentral — Centrala Domofonu (Wariant B)
+# DoorbellCentral — Centrala Domofonu
 
 Centralny koordynator systemu domofonu działający **w 100% lokalnie w sieci LAN** (bez połączeń z chmurą i bez zewnętrznych serwerów STUN/CDN).
 

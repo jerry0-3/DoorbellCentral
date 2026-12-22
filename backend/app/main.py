@@ -35,7 +35,7 @@ def create_app(
     cfg = settings or Settings()
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app_internal: FastAPI) -> AsyncIterator[None]:
         db = Database(cfg.database_path)
         await db.connect(cfg, seed_defaults=seed_defaults)
 
@@ -57,12 +57,12 @@ def create_app(
         )
         await coordinator.start()
 
-        app.state.settings = cfg
-        app.state.db = db
-        app.state.push = push
-        app.state.gate_hub = gate_hub
-        app.state.livekit = livekit
-        app.state.coordinator = coordinator
+        app_internal.state.settings = cfg
+        app_internal.state.db = db
+        app_internal.state.push = push
+        app_internal.state.gate_hub = gate_hub
+        app_internal.state.livekit = livekit
+        app_internal.state.coordinator = coordinator
 
         try:
             yield
@@ -71,26 +71,26 @@ def create_app(
             await push.close()
             await db.close()
 
-    app = FastAPI(
+    fastAPI_app = FastAPI(
         title="DoorbellCentral",
         version="2.1.0",
         lifespan=lifespan,
     )
 
-    @app.get("/healthz", tags=["health"])
+    @fastAPI_app.get("/healthz", tags=["health"])
     async def healthcheck() -> dict[str, str]:
         return {"status": "ok"}
 
-    app.include_router(internal_router)
-    app.include_router(mobile_router)
-    app.include_router(admin_router)
+    fastAPI_app.include_router(internal_router)
+    fastAPI_app.include_router(mobile_router)
+    fastAPI_app.include_router(admin_router)
 
     static_root = Path(cfg.static_dir).resolve()
     assets_dir = static_root / "assets"
     if assets_dir.is_dir():
-        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+        fastAPI_app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
-    @app.get("/{full_path:path}", include_in_schema=False)
+    @fastAPI_app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa(full_path: str):
         if full_path.startswith(("api/", "internal/")):
             return JSONResponse({"detail": "Not Found"}, status_code=404)
@@ -113,7 +113,7 @@ def create_app(
             }
         )
 
-    return app
+    return fastAPI_app
 
 
 app = create_app()
