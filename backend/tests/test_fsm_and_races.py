@@ -177,7 +177,18 @@ async def test_instant_open_from_notification_without_webrtc_and_410_after(test_
 async def test_strict_vs_loose_open_during_claimed_and_auto_hangup(test_env):
     client: httpx.AsyncClient = test_env["client"]
     admin_headers = test_env["admin_headers"]
+    push = test_env["push"]
+    gate_hub = test_env["app"].state.gate_hub
     ctx = await setup_two_gates_and_two_users(client, admin_headers)
+
+    sent_gate_cmds = []
+    orig_send = gate_hub.send_command
+
+    async def _spy_send(gate_id: str, payload: dict) -> bool:
+        sent_gate_cmds.append((gate_id, payload))
+        return await orig_send(gate_id, payload)
+
+    gate_hub.send_command = _spy_send
 
     call_id = (
         await client.post(
@@ -208,6 +219,9 @@ async def test_strict_vs_loose_open_during_claimed_and_auto_hangup(test_env):
     tomek_loose = await client.post(f"/api/calls/{call_id}/open", headers=ctx["tomek_h"])
     assert tomek_loose.status_code == 200
 
+    sent_gate_cmds.clear()
+    push.clear()
+
     # Właścicielka (Ania) klika "Otwórz zamek" ze swoim owner_token -> brama się otwiera i auto-rozłącza po 0.2s
     ania_open = await client.post(
         f"/api/calls/{call_id}/open",
@@ -225,6 +239,17 @@ async def test_strict_vs_loose_open_during_claimed_and_auto_hangup(test_env):
         json={"owner_token": owner_token},
     )
     assert hb.status_code == 410
+
+    # KLUCZOWE: timer _run_auto_hangup NIE może anulować sam siebie przed wysłaniem leave_call i ENDED!
+    leave_cmds = [p for gid, p in sent_gate_cmds if gid == "przod" and p.get("cmd") == "leave_call"]
+    assert len(leave_cmds) == 1
+    assert leave_cmds[0]["reason"] == "auto_hangup_after_open"
+    ania_ended = [
+        ev for ev in push.for_endpoint("http://10.47.34.96:8080/up_ania?up=1")
+        if ev.get("event") == "ENDED"
+    ]
+    assert len(ania_ended) == 1
+    assert ania_ended[0]["reason"] == "auto_hangup_after_open"
 
 
 async def test_call_transfer_and_parallel_two_gates_isolation(test_env):

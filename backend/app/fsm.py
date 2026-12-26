@@ -62,9 +62,10 @@ class CallSession:
     auto_hangup_task: Optional[asyncio.Task[None]] = None
 
     def cancel_tasks(self) -> None:
-        """Cancels all active async timers (escalation, ring/transfer timeout, auto-hangup)."""
+        """Cancels all active async timers except the currently executing task."""
+        current = asyncio.current_task()
         for t in (self.escalation_task, self.timeout_task, self.auto_hangup_task):
-            if t is not None and not t.done():
+            if t is not None and not t.done() and t is not current:
                 t.cancel()
         self.escalation_task = None
         self.timeout_task = None
