@@ -4,6 +4,10 @@ import { apiRequest } from "../api";
 import { DashboardData } from "../types";
 import { formatLocalDateTime } from "../utils";
 
+/**
+ * Live system dashboard displaying gate connectivity, active FSM sessions,
+ * mailbox indicators, one-click unlock/ring diagnostics, and recent audit logs.
+ */
 export function DashboardView() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);

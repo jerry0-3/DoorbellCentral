@@ -8,6 +8,10 @@ interface SecretReveal {
   secret: string;
 }
 
+/**
+ * Gate management view for registering gate SBCs, rotating shared LAN secrets,
+ * tuning call/hangup timers, and mapping multi-button UART intercom targets.
+ */
 export function GatesView() {
   const [gates, setGates] = useState<GateAdminItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);

@@ -79,6 +79,7 @@ def create_app(
 
     @fastAPI_app.get("/healthz", tags=["health"])
     async def healthcheck() -> dict[str, str]:
+        """Lightweight liveness probe used by container orchestrators and diagnostics."""
         return {"status": "ok"}
 
     fastAPI_app.include_router(internal_router)
@@ -92,6 +93,7 @@ def create_app(
 
     @fastAPI_app.get("/{full_path:path}", include_in_schema=False)
     async def serve_spa(full_path: str):
+        """Serves static assets and falls back to `index.html` for the bundled React Admin SPA."""
         if full_path.startswith(("api/", "internal/")):
             return JSONResponse({"detail": "Not Found"}, status_code=404)
         if static_root.is_dir():

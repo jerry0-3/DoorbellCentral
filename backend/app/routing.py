@@ -10,6 +10,8 @@ from app.holidays import effective_routing_day
 
 @dataclass
 class PlannedWave:
+    """Single timed notification wave in a resolved cascade routing plan."""
+
     delay_sec: int
     group_id: Optional[int]
     group_name: str
@@ -18,6 +20,8 @@ class PlannedWave:
 
 @dataclass
 class RoutingPlan:
+    """Complete resolved routing decision for a gate ring event."""
+
     gate_id: str
     button_id: Optional[str]
     target_display_name: Optional[str]
@@ -30,6 +34,7 @@ class RoutingPlan:
 
 
 def _parse_minutes(hhmm: str) -> int:
+    """Converts a 24-hour 'HH:MM' string into minutes since midnight."""
     hours, minutes = hhmm.split(":")
     return int(hours) * 60 + int(minutes)
 
@@ -49,6 +54,7 @@ def time_in_window(current_hhmm: str, start_hhmm: str, end_hhmm: str) -> bool:
 
 
 def _rule_matches_button(rule_button_id: Optional[str], requested_button_id: Optional[str]) -> bool:
+    """Checks whether a routing rule's button scope matches the triggered button ID (supports '*' wildcard)."""
     r_btn = (rule_button_id or "").strip() or None
     if r_btn == "all":
         r_btn = None

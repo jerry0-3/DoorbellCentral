@@ -6,6 +6,7 @@ interface PasswordInputProps
   id?: string;
 }
 
+/** Reusable password input field with an accessible show/hide plaintext toggle button. */
 export function PasswordInput(props: PasswordInputProps) {
   const [visible, setVisible] = useState(false);
 

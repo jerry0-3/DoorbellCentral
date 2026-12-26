@@ -29,6 +29,7 @@ router = APIRouter(prefix="/api", tags=["mobile"])
 
 
 def _to_profile_response(device: Dict[str, Any]) -> DeviceProfileResponse:
+    """Maps an internal device record with permissions to its mobile API response model."""
     return DeviceProfileResponse(
         device_id=device["device_id"],
         user_name=device["user_name"],
@@ -77,6 +78,7 @@ async def register_device(
 async def get_my_device_profile(
     device: Dict[str, Any] = Depends(require_device),
 ) -> DeviceProfileResponse:
+    """Returns the authenticated device profile, groups, and accessible gate IDs."""
     return _to_profile_response(device)
 
 
@@ -86,6 +88,7 @@ async def update_my_endpoint(
     device: Dict[str, Any] = Depends(require_device),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Updates the device's UnifiedPush endpoint when refreshed by the NTFY distributor."""
     await db.update_device_endpoint(device["device_id"], req.up_endpoint)
     return {"status": "ok"}
 
@@ -197,6 +200,7 @@ async def get_call_snapshot(
     device: Dict[str, Any] = Depends(require_device),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Response:
+    """Serves the cached JPEG visitor snapshot captured when `call_id` started ringing."""
     gate_id = coordinator.get_call_gate_id(call_id)
     if gate_id is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Call not found")
@@ -217,6 +221,7 @@ async def claim_call(
     device: Dict[str, Any] = Depends(require_device),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Atomically claims an active ringing/transferring call and returns LiveKit credentials."""
     return await coordinator.claim_call(call_id, device)
 
 
@@ -227,6 +232,7 @@ async def open_call_gate(
     device: Dict[str, Any] = Depends(require_device),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Triggers gate unlock either directly from a notification (RINGING) or during an owned call."""
     owner_token = body.owner_token if body else None
     return await coordinator.open_call_gate(call_id, device, owner_token=owner_token)
 
@@ -238,6 +244,7 @@ async def transfer_call(
     device: Dict[str, Any] = Depends(require_device),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Transfers an active owned call to another household device or user group."""
     return await coordinator.transfer_call(
         call_id,
         device,
@@ -254,6 +261,7 @@ async def hangup_call(
     device: Dict[str, Any] = Depends(require_device),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Ends the active call or preview session owned by the calling device."""
     return await coordinator.hangup(call_id, device, req.owner_token)
 
 
@@ -264,6 +272,7 @@ async def heartbeat_call(
     device: Dict[str, Any] = Depends(require_device),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Renews the call ownership lease so the watchdog keeps the WebRTC session alive."""
     return await coordinator.heartbeat(call_id, device, req.owner_token)
 
 
@@ -273,7 +282,7 @@ async def preview_gate(
     device: Dict[str, Any] = Depends(require_device),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
-    """Starts live WebRTC preview for any device with access to `gate_id` (no extra flag required)."""
+    """Starts live WebRTC preview for any device with access to `gate_id`."""
     return await coordinator.start_preview(gate_id, device)
 
 
@@ -283,4 +292,5 @@ async def direct_unlock_gate(
     device: Dict[str, Any] = Depends(require_device),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Unlocks a gate directly from the mobile app without an active doorbell ring."""
     return await coordinator.direct_unlock_gate(gate_id, device)

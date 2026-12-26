@@ -27,6 +27,8 @@ MAX_CACHED_SNAPSHOTS = 30
 
 @dataclass
 class CallSession:
+    """In-memory state container for an active call or live preview on a single gate."""
+
     call_id: str
     gate_id: str
     gate_name: str
@@ -60,6 +62,7 @@ class CallSession:
     auto_hangup_task: Optional[asyncio.Task[None]] = None
 
     def cancel_tasks(self) -> None:
+        """Cancels all active async timers (escalation, ring/transfer timeout, auto-hangup)."""
         for t in (self.escalation_task, self.timeout_task, self.auto_hangup_task):
             if t is not None and not t.done():
                 t.cancel()
@@ -97,6 +100,7 @@ class CallCoordinator:
         self._watchdog_task: Optional[asyncio.Task[None]] = None
 
     def _get_lock(self, gate_id: str) -> asyncio.Lock:
+        """Returns (creating lazily) the per-gate asyncio mutex protecting FSM transitions."""
         lock = self._gate_locks.get(gate_id)
         if lock is None:
             lock = asyncio.Lock()
@@ -104,12 +108,14 @@ class CallCoordinator:
         return lock
 
     async def start(self) -> None:
+        """Starts the background lease-watchdog task that reaps stalled sessions."""
         if self._watchdog_task is None or self._watchdog_task.done():
             self._watchdog_task = asyncio.create_task(
                 self._watchdog_loop(), name="CallLeaseWatchdog"
             )
 
     async def stop(self) -> None:
+        """Stops the lease watchdog and cancels all running session background tasks."""
         if self._watchdog_task is not None:
             self._watchdog_task.cancel()
             try:
@@ -123,33 +129,40 @@ class CallCoordinator:
         self._active_sessions.clear()
 
     async def get_effective_base_url(self) -> str:
+        """Returns the public LAN base URL from DB settings override or environment config."""
         override = (await self.db.get_setting("central_public_url", "")).strip()
         if override:
             return override.rstrip("/")
         return self.settings.effective_base_url
 
     def get_active_session(self, gate_id: str) -> Optional[CallSession]:
+        """Returns the active `CallSession` for `gate_id`, or `None` if idle."""
         return self._active_sessions.get(gate_id)
 
     def get_snapshot(self, call_id: str) -> Optional[bytes]:
+        """Retrieves cached JPEG snapshot bytes associated with `call_id`."""
         return self._snapshots.get(call_id)
 
     def get_call_gate_id(self, call_id: str) -> Optional[str]:
+        """Maps a current or recently ended `call_id` back to its `gate_id`."""
         return self._call_to_gate.get(call_id)
 
     def _remember_call_gate(self, call_id: str, gate_id: str) -> None:
+        """Records `call_id -> gate_id` in a bounded LRU cache for replay/410 checks."""
         self._call_to_gate[call_id] = gate_id
         self._call_to_gate.move_to_end(call_id)
         while len(self._call_to_gate) > MAX_HISTORY_CALLS:
             self._call_to_gate.popitem(last=False)
 
     def _store_snapshot(self, call_id: str, jpeg_bytes: bytes) -> None:
+        """Stores a doorbell camera snapshot in a bounded in-memory LRU cache."""
         self._snapshots[call_id] = jpeg_bytes
         self._snapshots.move_to_end(call_id)
         while len(self._snapshots) > MAX_CACHED_SNAPSHOTS:
             self._snapshots.popitem(last=False)
 
     def _record_ended_call(self, session: CallSession, reason: str, actor_name: Optional[str]) -> None:
+        """Caches call-end metadata so late mobile actions receive an informative 410 Gone."""
         self._ended_calls[session.call_id] = {
             "gate_id": session.gate_id,
             "ended_at": utc_now_iso(),
@@ -325,6 +338,7 @@ class CallCoordinator:
         delayed_waves: List[PlannedWave],
         base_payload: Dict[str, Any],
     ) -> None:
+        """Dispatches delayed routing waves sequentially while the session stays in RINGING."""
         start_mono = time.monotonic()
         try:
             for wave in delayed_waves:
@@ -356,6 +370,7 @@ class CallCoordinator:
             return
 
     async def _run_ring_timeout(self, gate_id: str, call_id: str, timeout_sec: float) -> None:
+        """Marks an unanswered call as MISSED after `timeout_sec` and dismisses notifications."""
         try:
             await asyncio.sleep(timeout_sec)
             async with self._get_lock(gate_id):
@@ -379,6 +394,7 @@ class CallCoordinator:
     # =====================================================================
 
     async def claim_call(self, call_id: str, device: Dict[str, Any]) -> Dict[str, Any]:
+        """Atomically claims an active RINGING/TRANSFERRING call, issuing LiveKit tokens and an owner lease."""
         gate_id = self._require_call_and_access(call_id, device)
         gate = await self.db.get_gate(gate_id)
         if not gate:
@@ -517,6 +533,7 @@ class CallCoordinator:
         device: Dict[str, Any],
         owner_token: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """Unlocks the gate from either a RINGING notification or an active CLAIMED/PREVIEW session."""
         gate_id = self._require_call_and_access(call_id, device)
         gate = await self.db.get_gate(gate_id)
         if not gate:
@@ -650,6 +667,7 @@ class CallCoordinator:
     async def _run_auto_hangup(
         self, gate_id: str, call_id: str, delay_sec: float, actor_name: str
     ) -> None:
+        """Automatically terminates an active call `delay_sec` after the owner unlocks the gate."""
         try:
             await asyncio.sleep(delay_sec)
             async with self._get_lock(gate_id):
@@ -679,6 +697,7 @@ class CallCoordinator:
         target_device_id: Optional[str] = None,
         target_group_id: Optional[int] = None,
     ) -> Dict[str, Any]:
+        """Transitions a CLAIMED call to TRANSFERRING and notifies the target device or group."""
         gate_id = self._require_call_and_access(call_id, device)
         gate = await self.db.get_gate(gate_id)
         if not gate:
@@ -788,6 +807,7 @@ class CallCoordinator:
         timeout_sec: float,
         fallback_to_caller: bool,
     ) -> None:
+        """Handles unanswered transfers by optionally ringing back the previous owner or ending the call."""
         try:
             await asyncio.sleep(timeout_sec)
             fallback_endpoint: Optional[str] = None
@@ -863,6 +883,7 @@ class CallCoordinator:
     async def heartbeat(
         self, call_id: str, device: Dict[str, Any], owner_token: str
     ) -> Dict[str, Any]:
+        """Extends the owner's call lease TTL while a LiveKit session is active."""
         gate_id = self._require_call_and_access(call_id, device)
         lease_ttl = int(await self.db.get_setting("lease_ttl_sec", "15"))
 
@@ -884,6 +905,7 @@ class CallCoordinator:
     async def hangup(
         self, call_id: str, device: Dict[str, Any], owner_token: str
     ) -> Dict[str, Any]:
+        """Gracefully ends an active call or preview session owned by the caller."""
         gate_id = self._require_call_and_access(call_id, device)
 
         async with self._get_lock(gate_id):
@@ -1026,6 +1048,7 @@ class CallCoordinator:
     # =====================================================================
 
     async def handle_mailbox_update(self, gate_id: str, has_mail: bool) -> Dict[str, Any]:
+        """Persists mailbox state changes and broadcasts low-priority notifications on state transitions."""
         gate = await self.db.get_gate(gate_id)
         if not gate:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Gate not found")
@@ -1058,6 +1081,7 @@ class CallCoordinator:
         }
 
     async def handle_livekit_participant_left(self, room_name: str, identity: str) -> None:
+        """Immediately terminates a session when the owning mobile client leaves its LiveKit room."""
         if not identity.startswith("device:"):
             return
         left_device_id = identity.split("device:", 1)[1]
@@ -1086,6 +1110,7 @@ class CallCoordinator:
     # =====================================================================
 
     def _require_call_and_access(self, call_id: str, device: Dict[str, Any]) -> str:
+        """Resolves `call_id` to its `gate_id` and verifies the device has access to that gate."""
         gate_id = self._call_to_gate.get(call_id)
         if gate_id is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Call not found")
@@ -1097,6 +1122,7 @@ class CallCoordinator:
         return gate_id
 
     async def _watchdog_loop(self) -> None:
+        """Periodically checks all active sessions and force-terminates any expired leases."""
         interval = max(0.05, float(self.settings.watchdog_interval_sec))
         try:
             while True:
@@ -1139,6 +1165,7 @@ class CallCoordinator:
         notify_ring_ended_on_gate: bool = False,
         log_event_type: Optional[str] = None,
     ) -> None:
+        """Tears down a session under its gate lock, notifies the gate agent, and dismisses mobile pushes."""
         session.cancel_tasks()
         endpoints_to_clear = list(session.notified_devices.values())
         if session.owner_endpoint and session.owner_endpoint not in endpoints_to_clear:

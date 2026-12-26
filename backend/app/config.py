@@ -39,12 +39,14 @@ class Settings(BaseSettings):
 
     @property
     def effective_base_url(self) -> str:
+        """Returns the resolved LAN HTTP base URL of Centrala."""
         if self.central_base_url:
             return self.central_base_url.rstrip("/")
         return f"http://{self.central_lan_ip}:{self.central_port}"
 
     @property
     def effective_livekit_ws_url(self) -> str:
+        """Returns the resolved LAN WebSocket URL of the LiveKit SFU server."""
         if self.livekit_ws_url:
             return self.livekit_ws_url.rstrip("/")
         return f"ws://{self.central_lan_ip}:{self.livekit_port}"

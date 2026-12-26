@@ -25,6 +25,7 @@ logger = logging.getLogger("central.db")
 
 
 def utc_now_iso() -> str:
+    """Returns the current UTC timestamp formatted as ISO-8601 without microseconds."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
@@ -159,11 +160,13 @@ class Database:
 
     @property
     def conn(self) -> aiosqlite.Connection:
+        """Returns the active SQLite connection or raises if `connect()` has not been called."""
         if self._conn is None:
             raise RuntimeError("Database connection is not initialized")
         return self._conn
 
     async def connect(self, settings: Settings, *, seed_defaults: bool = True) -> None:
+        """Opens SQLite in WAL mode, initializes schema/migrations, and optionally seeds defaults."""
         if self.db_path != ":memory:":
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = await aiosqlite.connect(self.db_path)
@@ -185,11 +188,13 @@ class Database:
             )
 
     async def close(self) -> None:
+        """Closes the underlying SQLite connection cleanly."""
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
 
     async def _bootstrap_settings(self, settings: Settings, *, seed_defaults: bool) -> None:
+        """Seeds initial system_settings entries and creates default topology on an empty database."""
         defaults = {
             "admin_password_hash": hash_password(settings.admin_initial_password),
             "admin_jwt_secret": settings.admin_jwt_secret or generate_secret_token(32),
@@ -308,6 +313,7 @@ class Database:
     # =====================================================================
 
     async def get_setting(self, key: str, default: str = "") -> str:
+        """Fetches a single string value from `system_settings`, falling back to `default`."""
         async with self.conn.execute(
             "SELECT value FROM system_settings WHERE key = ?", (key,)
         ) as cur:
@@ -315,6 +321,7 @@ class Database:
             return row["value"] if row else default
 
     async def set_setting(self, key: str, value: str) -> None:
+        """Upserts a key/value entry in `system_settings`."""
         await self.conn.execute(
             "INSERT INTO system_settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -323,6 +330,7 @@ class Database:
         await self.conn.commit()
 
     async def get_public_settings(self) -> Dict[str, Any]:
+        """Returns non-secret operational settings safe to expose in the Admin Panel."""
         return {
             "open_policy": await self.get_setting("open_policy", "strict"),
             "lease_ttl_sec": int(await self.get_setting("lease_ttl_sec", "15")),
@@ -335,6 +343,7 @@ class Database:
     # =====================================================================
 
     async def list_gates(self, *, only_enabled: bool = False) -> List[Dict[str, Any]]:
+        """Lists all gates (or only enabled gates) sorted by gate ID."""
         query = "SELECT * FROM gates"
         if only_enabled:
             query += " WHERE enabled = 1"
@@ -344,11 +353,13 @@ class Database:
             return [self._gate_row_to_dict(r) for r in rows]
 
     async def get_gate(self, gate_id: str) -> Optional[Dict[str, Any]]:
+        """Fetches a single gate record by `gate_id`, or `None` if absent."""
         async with self.conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)) as cur:
             row = await cur.fetchone()
             return self._gate_row_to_dict(row) if row else None
 
     async def verify_gate_secret(self, gate_id: str, raw_secret: str) -> Optional[Dict[str, Any]]:
+        """Validates an enabled gate's shared secret in constant time and returns its record."""
         async with self.conn.execute("SELECT * FROM gates WHERE id = ?", (gate_id,)) as cur:
             row = await cur.fetchone()
             if not row or not row["enabled"]:
@@ -358,6 +369,7 @@ class Database:
             return self._gate_row_to_dict(row)
 
     async def create_gate(self, data: Dict[str, Any]) -> TupleGateWithSecret:
+        """Creates a new gate with a generated shared secret and returns `(gate_dict, raw_secret)`."""
         raw_secret = generate_secret_token(24)
         now = utc_now_iso()
         await self.conn.execute(
@@ -387,6 +399,7 @@ class Database:
         return gate, raw_secret
 
     async def update_gate(self, gate_id: str, data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Updates mutable configuration fields of an existing gate."""
         cur = await self.conn.execute(
             """
             UPDATE gates SET
@@ -416,6 +429,7 @@ class Database:
         return await self.get_gate(gate_id)
 
     async def rotate_gate_secret(self, gate_id: str) -> Optional[str]:
+        """Replaces a gate's stored secret hash and returns the new plaintext secret once."""
         raw_secret = generate_secret_token(24)
         cur = await self.conn.execute(
             "UPDATE gates SET secret_hash = ? WHERE id = ?",
@@ -425,11 +439,13 @@ class Database:
         return raw_secret if cur.rowcount > 0 else None
 
     async def delete_gate(self, gate_id: str) -> bool:
+        """Deletes a gate row and cascades deletion to linked tables."""
         cur = await self.conn.execute("DELETE FROM gates WHERE id = ?", (gate_id,))
         await self.conn.commit()
         return cur.rowcount > 0
 
     async def set_gate_mailbox_state(self, gate_id: str, has_mail: bool) -> Optional[Dict[str, Any]]:
+        """Updates a gate's mailbox occupancy flag and UTC update timestamp."""
         now = utc_now_iso()
         cur = await self.conn.execute(
             "UPDATE gates SET mailbox_has_mail = ?, mailbox_updated_at = ? WHERE id = ?",
@@ -442,6 +458,7 @@ class Database:
 
     @staticmethod
     def _gate_row_to_dict(row: aiosqlite.Row) -> Dict[str, Any]:
+        """Converts a raw SQLite gate row into a JSON-ready dictionary without secret hashes."""
         return {
             "id": row["id"],
             "display_name": row["display_name"],
@@ -461,6 +478,7 @@ class Database:
     # =====================================================================
 
     async def list_groups(self) -> List[Dict[str, Any]]:
+        """Lists all user groups along with their assigned `gate_ids`."""
         async with self.conn.execute("SELECT * FROM groups ORDER BY id ASC") as cur:
             groups = [dict(r) for r in await cur.fetchall()]
 
@@ -470,6 +488,7 @@ class Database:
         return groups
 
     async def get_group(self, group_id: int) -> Optional[Dict[str, Any]]:
+        """Fetches a single user group and its accessible gate IDs."""
         async with self.conn.execute("SELECT * FROM groups WHERE id = ?", (group_id,)) as cur:
             row = await cur.fetchone()
             if not row:
@@ -480,6 +499,7 @@ class Database:
             return g
 
     async def _get_group_gate_ids(self, group_id: int) -> List[str]:
+        """Returns sorted gate IDs granted to `group_id` via `group_gates`."""
         async with self.conn.execute(
             "SELECT gate_id FROM group_gates WHERE group_id = ? ORDER BY gate_id ASC",
             (group_id,),
@@ -489,6 +509,7 @@ class Database:
     async def create_group(
         self, name: str, description: str, can_open_without_ring: bool, gate_ids: List[str]
     ) -> Dict[str, Any]:
+        """Creates a new user group and attaches its allowed `gate_ids`."""
         cur = await self.conn.execute(
             "INSERT INTO groups (name, description, can_open_without_ring) VALUES (?, ?, ?)",
             (name, description, 1 if can_open_without_ring else 0),
@@ -509,6 +530,7 @@ class Database:
         can_open_without_ring: bool,
         gate_ids: List[str],
     ) -> Optional[Dict[str, Any]]:
+        """Updates a group's attributes and replaces its `group_gates` assignments."""
         cur = await self.conn.execute(
             "UPDATE groups SET name = ?, description = ?, can_open_without_ring = ? WHERE id = ?",
             (name, description, 1 if can_open_without_ring else 0, group_id),
@@ -520,6 +542,7 @@ class Database:
         return await self.get_group(group_id)
 
     async def _replace_group_gates(self, group_id: int, gate_ids: List[str]) -> None:
+        """Replaces all `group_gates` rows for `group_id` with the deduplicated `gate_ids` list."""
         await self.conn.execute("DELETE FROM group_gates WHERE group_id = ?", (group_id,))
         for gid in sorted(set(gate_ids)):
             await self.conn.execute(
@@ -528,6 +551,7 @@ class Database:
             )
 
     async def delete_group(self, group_id: int) -> bool:
+        """Deletes a user group by ID."""
         cur = await self.conn.execute("DELETE FROM groups WHERE id = ?", (group_id,))
         await self.conn.commit()
         return cur.rowcount > 0
@@ -539,6 +563,7 @@ class Database:
     async def create_pairing_token(
         self, suggested_user_name: str, group_ids: List[int], ttl_minutes: int = 60
     ) -> Dict[str, Any]:
+        """Creates an expiring single-use pairing code pre-bound to `group_ids`."""
         code = generate_pairing_code()
         now_dt = datetime.now(timezone.utc).replace(microsecond=0)
         exp_dt = now_dt + timedelta(minutes=ttl_minutes)
@@ -566,6 +591,7 @@ class Database:
         }
 
     async def list_pairing_tokens(self) -> List[Dict[str, Any]]:
+        """Returns up to 50 most recent pairing tokens ordered newest first."""
         async with self.conn.execute(
             "SELECT * FROM pairing_tokens ORDER BY created_at DESC LIMIT 50"
         ) as cur:
@@ -584,6 +610,7 @@ class Database:
             ]
 
     async def delete_pairing_token(self, code: str) -> bool:
+        """Deletes a pairing token by its code."""
         cur = await self.conn.execute("DELETE FROM pairing_tokens WHERE code = ?", (code,))
         await self.conn.commit()
         return cur.rowcount > 0
@@ -591,6 +618,7 @@ class Database:
     async def register_device_with_pairing_code(
         self, pairing_code: str, up_endpoint: str, user_name_override: Optional[str] = None
     ) -> Optional[TupleDeviceWithToken]:
+        """Consumes a valid pairing token, creates a mobile device record, and returns `(device, auth_token)`."""
         norm_code = normalize_pairing_code(pairing_code)
         async with self.conn.execute(
             "SELECT * FROM pairing_tokens WHERE code = ?", (norm_code,)
@@ -633,6 +661,7 @@ class Database:
         return device, raw_auth_token
 
     async def authenticate_device(self, raw_auth_token: str) -> Optional[Dict[str, Any]]:
+        """Authenticates an enabled mobile device by Bearer token, refreshing its `last_seen_at`."""
         token_h = hash_token(raw_auth_token)
         async with self.conn.execute(
             "SELECT id, enabled FROM devices WHERE auth_token_hash = ?", (token_h,)
@@ -650,6 +679,7 @@ class Database:
         return await self.get_device_with_permissions(device_id)
 
     async def get_device_with_permissions(self, device_id: str) -> Optional[Dict[str, Any]]:
+        """Loads a device profile along with resolved group memberships and effective per-gate permissions."""
         async with self.conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)) as cur:
             dev_row = await cur.fetchone()
             if not dev_row:
@@ -709,6 +739,7 @@ class Database:
         }
 
     async def list_devices(self) -> List[Dict[str, Any]]:
+        """Returns all paired mobile devices enriched with group and gate permission summaries."""
         async with self.conn.execute("SELECT id FROM devices ORDER BY created_at DESC") as cur:
             ids = [r["id"] for r in await cur.fetchall()]
         result = []
@@ -719,6 +750,7 @@ class Database:
         return result
 
     async def update_device_endpoint(self, device_id: str, up_endpoint: str) -> None:
+        """Updates a mobile device's UnifiedPush NTFY callback endpoint URL."""
         await self.conn.execute(
             "UPDATE devices SET up_endpoint = ?, last_seen_at = ? WHERE id = ?",
             (up_endpoint.strip(), utc_now_iso(), device_id),
@@ -728,6 +760,7 @@ class Database:
     async def update_device_admin(
         self, device_id: str, user_name: str, enabled: bool, group_ids: List[int]
     ) -> Optional[Dict[str, Any]]:
+        """Updates a device's user name, enabled status, and group memberships from the Admin Panel."""
         cur = await self.conn.execute(
             "UPDATE devices SET user_name = ?, enabled = ? WHERE id = ?",
             (user_name, 1 if enabled else 0, device_id),
@@ -744,6 +777,7 @@ class Database:
         return await self.get_device_with_permissions(device_id)
 
     async def delete_device(self, device_id: str) -> bool:
+        """Permanently deletes a paired mobile device."""
         cur = await self.conn.execute("DELETE FROM devices WHERE id = ?", (device_id,))
         await self.conn.commit()
         return cur.rowcount > 0
@@ -789,6 +823,7 @@ class Database:
     # =====================================================================
 
     async def list_gate_buttons(self, gate_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Lists multi-button intercom targets (optionally scoped to one gate) with assigned groups."""
         if gate_id:
             cur = await self.conn.execute(
                 "SELECT * FROM gate_buttons WHERE gate_id = ? ORDER BY button_id ASC",
@@ -817,6 +852,7 @@ class Database:
         return out
 
     async def get_gate_button(self, gate_id: str, button_id: str) -> Optional[Dict[str, Any]]:
+        """Fetches a single multi-button definition and its assigned recipient groups."""
         async with self.conn.execute(
             "SELECT * FROM gate_buttons WHERE gate_id = ? AND button_id = ?",
             (gate_id, button_id),
@@ -837,6 +873,7 @@ class Database:
     async def _list_gate_button_groups(
         self, gate_id: str, button_id: str
     ) -> List[Dict[str, Any]]:
+        """Returns group summaries assigned to a specific `(gate_id, button_id)` target."""
         async with self.conn.execute(
             """
             SELECT g.id, g.name
@@ -857,6 +894,7 @@ class Database:
         serial_code_hint: str,
         group_ids: List[int],
     ) -> Dict[str, Any]:
+        """Creates or updates a gate button target and replaces its assigned recipient groups."""
         await self.conn.execute(
             """
             INSERT INTO gate_buttons (gate_id, button_id, display_name, serial_code_hint)
@@ -882,6 +920,7 @@ class Database:
         return btn
 
     async def delete_gate_button(self, gate_id: str, button_id: str) -> bool:
+        """Deletes a gate button target and any routing rules specifically targeting it."""
         cur = await self.conn.execute(
             "DELETE FROM gate_buttons WHERE gate_id = ? AND button_id = ?",
             (gate_id, button_id),
@@ -898,6 +937,7 @@ class Database:
     # =====================================================================
 
     async def list_routing_rules(self, gate_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Lists schedule routing rules with their ordered cascade steps."""
         if gate_id:
             cur = await self.conn.execute(
                 "SELECT * FROM routing_rules WHERE gate_id = ? ORDER BY priority ASC, id ASC",
@@ -931,6 +971,7 @@ class Database:
         return result
 
     async def _list_steps_for_rule(self, rule_id: int) -> List[Dict[str, Any]]:
+        """Loads ordered cascade escalation steps for a single routing rule."""
         async with self.conn.execute(
             """
             SELECT rs.step_order, rs.delay_sec, rs.group_id, g.name AS group_name
@@ -944,6 +985,7 @@ class Database:
             return [dict(r) for r in await cur.fetchall()]
 
     async def create_routing_rule(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Inserts a new schedule routing rule along with its cascade escalation steps."""
         btn_id = (data.get("button_id") or "").strip() or None
         if btn_id == "all":
             btn_id = None
@@ -975,6 +1017,7 @@ class Database:
     async def update_routing_rule(
         self, rule_id: int, data: Dict[str, Any]
     ) -> Optional[Dict[str, Any]]:
+        """Updates a schedule routing rule and replaces its cascade steps."""
         btn_id = (data.get("button_id") or "").strip() or None
         if btn_id == "all":
             btn_id = None
@@ -1006,6 +1049,7 @@ class Database:
         return rules[0] if rules else None
 
     async def _replace_rule_steps(self, rule_id: int, steps: List[Dict[str, Any]]) -> None:
+        """Replaces all cascade `routing_steps` for `rule_id` in order."""
         await self.conn.execute("DELETE FROM routing_steps WHERE rule_id = ?", (rule_id,))
         for idx, step in enumerate(steps):
             await self.conn.execute(
@@ -1014,11 +1058,13 @@ class Database:
             )
 
     async def delete_routing_rule(self, rule_id: int) -> bool:
+        """Deletes a routing rule and its cascaded steps."""
         cur = await self.conn.execute("DELETE FROM routing_rules WHERE id = ?", (rule_id,))
         await self.conn.commit()
         return cur.rowcount > 0
 
     async def get_mailbox_route_groups(self, gate_id: str) -> List[int]:
+        """Returns sorted group IDs configured to receive mailbox notifications for `gate_id`."""
         async with self.conn.execute(
             "SELECT group_id FROM mailbox_routes WHERE gate_id = ? ORDER BY group_id ASC",
             (gate_id,),
@@ -1026,6 +1072,7 @@ class Database:
             return [r["group_id"] for r in await cur.fetchall()]
 
     async def set_mailbox_route_groups(self, gate_id: str, group_ids: List[int]) -> List[int]:
+        """Replaces the mailbox notification recipient groups for `gate_id`."""
         await self.conn.execute("DELETE FROM mailbox_routes WHERE gate_id = ?", (gate_id,))
         for gid in sorted(set(group_ids)):
             await self.conn.execute(
@@ -1036,6 +1083,7 @@ class Database:
         return await self.get_mailbox_route_groups(gate_id)
 
     async def get_mailbox_target_devices(self, gate_id: str) -> List[Dict[str, Any]]:
+        """Resolves unique enabled devices that should receive mailbox alerts for `gate_id`."""
         group_ids = await self.get_mailbox_route_groups(gate_id)
         if not group_ids:
             return await self.get_all_devices_with_gate_access(gate_id)
@@ -1059,6 +1107,7 @@ class Database:
         actor_name: Optional[str] = None,
         details: Optional[Dict[str, Any]] = None,
     ) -> None:
+        """Appends a UTC-timestamped audit record to `event_logs`."""
         await self.conn.execute(
             """
             INSERT INTO event_logs (timestamp, gate_id, call_id, event_type, actor_device_id, actor_name, details_json)
@@ -1083,6 +1132,7 @@ class Database:
         event_type: Optional[str] = None,
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
+        """Queries audit logs in reverse chronological order with optional gate/event filters."""
         clauses = []
         params: List[Any] = []
         if gate_id:
@@ -1114,6 +1164,7 @@ class Database:
             ]
 
     async def export_backup(self) -> Dict[str, Any]:
+        """Serializes settings, gates, multi-buttons, groups, schedules, and mailbox routes to JSON."""
         gates = await self.list_gates()
         groups = await self.list_groups()
         buttons = await self.list_gate_buttons()
@@ -1132,6 +1183,7 @@ class Database:
         }
 
     async def import_backup(self, payload: Dict[str, Any]) -> None:
+        """Restores settings, gates, groups, buttons, schedules, and mailbox routes from a JSON backup."""
         settings_part = payload.get("settings") or {}
         for k in ("open_policy", "lease_ttl_sec", "ntfy_broker_url", "central_public_url"):
             if k in settings_part and settings_part[k] is not None:

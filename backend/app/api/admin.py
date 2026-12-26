@@ -52,6 +52,7 @@ async def admin_login(
     response: Response,
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Authenticates an administrator and sets an HttpOnly session JWT cookie."""
     stored_hash = await db.get_setting("admin_password_hash")
     if not verify_password(req.password, stored_hash):
         raise HTTPException(
@@ -73,12 +74,14 @@ async def admin_login(
 
 @router.post("/logout")
 async def admin_logout(response: Response) -> Dict[str, str]:
+    """Clears the administrator session cookie."""
     response.delete_cookie(key=ADMIN_COOKIE_NAME, path="/")
     return {"status": "ok"}
 
 
 @router.get("/me")
 async def admin_me(_admin: bool = Depends(require_admin)) -> Dict[str, Any]:
+    """Verifies the active administrator session."""
     return {"authenticated": True, "role": "admin"}
 
 
@@ -93,6 +96,7 @@ async def get_dashboard(
     gate_hub: GateConnectionHub = Depends(get_gate_hub),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Returns live system overview: gates, online state, active calls, stats, and recent audit logs."""
     gates = await db.list_gates()
     devices = await db.list_devices()
     groups = await db.list_groups()
@@ -153,6 +157,7 @@ async def admin_list_gates(
     gate_hub: GateConnectionHub = Depends(get_gate_hub),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> List[Dict[str, Any]]:
+    """Lists all configured gates enriched with live WebSocket status, buttons, and active calls."""
     gates = await db.list_gates()
     out = []
     for g in gates:
@@ -188,6 +193,7 @@ async def admin_create_gate(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Registers a new gate and returns its one-time generated `shared_secret`."""
     if await db.get_gate(req.id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -205,6 +211,7 @@ async def admin_update_gate(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Updates timeouts, mailbox flag, display name, and enabled state for a gate."""
     updated = await db.update_gate(gate_id, req.model_dump())
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
@@ -217,6 +224,7 @@ async def admin_rotate_gate_secret(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Generates and stores a fresh shared secret for the specified gate SBC."""
     new_secret = await db.rotate_gate_secret(gate_id)
     if not new_secret:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
@@ -230,6 +238,7 @@ async def admin_delete_gate(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Deletes a gate and cascades removal of its buttons, routes, and permissions."""
     if not await db.delete_gate(gate_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
     await db.log_event("ADMIN_GATE_DELETED", gate_id=gate_id)
@@ -243,6 +252,7 @@ async def admin_test_gate_unlock(
     db: Database = Depends(get_db),
     gate_hub: GateConnectionHub = Depends(get_gate_hub),
 ) -> Dict[str, Any]:
+    """Sends a live test unlock command over WebSocket to verify gate relay actuation."""
     gate = await db.get_gate(gate_id)
     if not gate:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
@@ -260,6 +270,7 @@ async def admin_test_gate_ring(
     _admin: bool = Depends(require_admin),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Simulates a doorbell ring (general or targeted multi-button) from the Admin Panel."""
     btn_id = body.button_id if body else None
     return await coordinator.trigger_ring(gate_id, snapshot_bytes=None, button_id=btn_id)
 
@@ -270,6 +281,7 @@ async def admin_list_gate_buttons(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> List[Dict[str, Any]]:
+    """Lists all multi-button intercom targets configured for `gate_id`."""
     if not await db.get_gate(gate_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
     return await db.list_gate_buttons(gate_id)
@@ -282,6 +294,7 @@ async def admin_create_gate_button(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Creates or updates a multi-button intercom target and its default recipient groups."""
     if not await db.get_gate(gate_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
     try:
@@ -307,6 +320,7 @@ async def admin_update_gate_button(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Updates display name, serial code hint, and recipient groups for a gate button."""
     if not await db.get_gate_button(gate_id, button_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Przycisk nie istnieje")
     return await db.upsert_gate_button(
@@ -325,6 +339,7 @@ async def admin_delete_gate_button(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Deletes a gate button target and any routing rules scoped specifically to it."""
     if not await db.delete_gate_button(gate_id, button_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Przycisk nie istnieje")
     return {"status": "deleted"}
@@ -339,6 +354,7 @@ async def admin_list_groups(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> List[Dict[str, Any]]:
+    """Lists all user groups along with their accessible `gate_ids`."""
     return await db.list_groups()
 
 
@@ -348,6 +364,7 @@ async def admin_create_group(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Creates a new user group with per-gate access permissions."""
     try:
         return await db.create_group(
             req.name, req.description, req.can_open_without_ring, req.gate_ids
@@ -366,6 +383,7 @@ async def admin_update_group(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Updates an existing user group's metadata, direct-unlock flag, and gate list."""
     try:
         updated = await db.update_group(
             group_id, req.name, req.description, req.can_open_without_ring, req.gate_ids
@@ -386,6 +404,7 @@ async def admin_delete_group(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Deletes a user group and removes associated memberships and routing steps."""
     if not await db.delete_group(group_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Grupa nie istnieje")
     return {"status": "deleted"}
@@ -400,6 +419,7 @@ async def admin_list_devices(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> List[Dict[str, Any]]:
+    """Lists all paired mobile devices with their group memberships and effective gate access."""
     return await db.list_devices()
 
 
@@ -410,6 +430,7 @@ async def admin_update_device(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Updates a paired device's display name, enabled state, and group memberships."""
     updated = await db.update_device_admin(
         device_id, req.user_name, req.enabled, req.group_ids
     )
@@ -424,6 +445,7 @@ async def admin_delete_device(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Revokes and permanently removes a paired mobile device."""
     if not await db.delete_device(device_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Urządzenie nie istnieje")
     return {"status": "deleted"}
@@ -436,6 +458,7 @@ async def admin_test_device_push(
     db: Database = Depends(get_db),
     push: UnifiedPushDispatcher = Depends(get_push),
 ) -> Dict[str, Any]:
+    """Sends a diagnostic UnifiedPush TEST notification to verify NTFY delivery to a phone."""
     device = await db.get_device_with_permissions(device_id)
     if not device:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Urządzenie nie istnieje")
@@ -455,6 +478,7 @@ async def admin_list_pairing_tokens(
     db: Database = Depends(get_db),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> List[Dict[str, Any]]:
+    """Lists recent one-time pairing codes enriched with ready-to-encode QR payloads."""
     tokens = await db.list_pairing_tokens()
     base_url = await coordinator.get_effective_base_url()
     ntfy_url = await db.get_setting("ntfy_broker_url")
@@ -475,6 +499,7 @@ async def admin_create_pairing_token(
     db: Database = Depends(get_db),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Generates a single-use QR pairing token bound to initial user groups."""
     token = await db.create_pairing_token(
         req.suggested_user_name, req.group_ids, req.ttl_minutes
     )
@@ -495,6 +520,7 @@ async def admin_delete_pairing_token(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Revokes an unused or expired pairing token."""
     if not await db.delete_pairing_token(code):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Kod nie istnieje")
     return {"status": "deleted"}
@@ -510,6 +536,7 @@ async def admin_list_routing_rules(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> List[Dict[str, Any]]:
+    """Lists schedule routing rules and cascade steps, optionally filtered by `gate_id`."""
     return await db.list_routing_rules(gate_id)
 
 
@@ -519,6 +546,7 @@ async def admin_create_routing_rule(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Creates a prioritized schedule routing rule with one or more cascade escalation steps."""
     if not await db.get_gate(req.gate_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
     return await db.create_routing_rule(req.model_dump())
@@ -531,6 +559,7 @@ async def admin_update_routing_rule(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Updates an existing schedule routing rule and replaces its cascade steps."""
     updated = await db.update_routing_rule(rule_id, req.model_dump())
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reguła nie istnieje")
@@ -543,6 +572,7 @@ async def admin_delete_routing_rule(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Deletes a schedule routing rule."""
     if not await db.delete_routing_rule(rule_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reguła nie istnieje")
     return {"status": "deleted"}
@@ -554,6 +584,7 @@ async def admin_get_mailbox_routes(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Returns group IDs subscribed to mailbox notifications for `gate_id`."""
     return {"gate_id": gate_id, "group_ids": await db.get_mailbox_route_groups(gate_id)}
 
 
@@ -564,6 +595,7 @@ async def admin_set_mailbox_routes(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Replaces the list of user groups receiving mailbox notifications for `gate_id`."""
     if not await db.get_gate(gate_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
     group_ids = await db.set_mailbox_route_groups(gate_id, req.group_ids)
@@ -575,6 +607,7 @@ async def admin_list_polish_holidays(
     year: int = Query(default_factory=lambda: date.today().year, ge=2020, le=2100),
     _admin: bool = Depends(require_admin),
 ) -> Dict[str, Any]:
+    """Returns all Polish statutory public holidays calculated for `year`."""
     return {"year": year, "holidays": list_holidays_for_api(year)}
 
 
@@ -584,6 +617,7 @@ async def admin_simulate_routing(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Dry-runs the routing engine for a given gate, button, date/day, and time without sending pushes."""
     if not await db.get_gate(req.gate_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Brama nie istnieje")
 
@@ -638,6 +672,7 @@ async def admin_get_settings(
     db: Database = Depends(get_db),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Returns public global settings alongside the resolved central base URL."""
     settings_dict = await db.get_public_settings()
     settings_dict["effective_central_url"] = await coordinator.get_effective_base_url()
     return settings_dict
@@ -650,6 +685,7 @@ async def admin_update_settings(
     db: Database = Depends(get_db),
     coordinator: CallCoordinator = Depends(get_coordinator),
 ) -> Dict[str, Any]:
+    """Updates global coordinator settings (open policy, lease TTL, NTFY URL, public URL override)."""
     await db.set_setting("open_policy", req.open_policy)
     await db.set_setting("lease_ttl_sec", str(req.lease_ttl_sec))
     await db.set_setting("ntfy_broker_url", req.ntfy_broker_url.strip().rstrip("/"))
@@ -665,6 +701,7 @@ async def admin_change_password(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, str]:
+    """Changes the administrator password after validating the current password and confirmation."""
     if req.confirm_password is not None and req.confirm_password != req.new_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -686,6 +723,7 @@ async def admin_export_backup(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Exports full system topology (gates, buttons, groups, schedules, settings) as JSON."""
     return await db.export_backup()
 
 
@@ -695,6 +733,7 @@ async def admin_import_backup(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> Dict[str, Any]:
+    """Imports a JSON configuration backup exported from DoorbellCentral."""
     await db.import_backup(req.data)
     await db.log_event("ADMIN_BACKUP_IMPORTED", actor_name="Admin")
     return {"status": "ok"}
@@ -708,4 +747,5 @@ async def admin_list_logs(
     _admin: bool = Depends(require_admin),
     db: Database = Depends(get_db),
 ) -> List[Dict[str, Any]]:
+    """Queries persistent audit event logs with optional gate and event-type filters."""
     return await db.list_event_logs(gate_id=gate_id, event_type=event_type, limit=limit)

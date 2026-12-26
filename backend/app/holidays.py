@@ -75,6 +75,7 @@ def effective_routing_day(d: date) -> Tuple[int, Optional[str]]:
 
 
 def list_holidays_for_api(year: int) -> List[Dict[str, str]]:
+    """Formats Polish statutory public holidays for `year` as JSON-serializable date/name pairs."""
     return [
         {"date": dt.isoformat(), "name": name}
         for dt, name in get_polish_public_holidays(year).items()

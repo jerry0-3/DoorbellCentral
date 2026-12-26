@@ -33,6 +33,10 @@ const FULL_DAY_OPTIONS: { value: number; label: string }[] = [
   { value: 7, label: "Święto ustawowe (PL — dzień wolny)" },
 ];
 
+/**
+ * Cascade schedule editor supporting Polish statutory holidays, multi-button routing scopes,
+ * mailbox recipient routes, and an interactive date/time dry-run simulator.
+ */
 export function RoutingView() {
   const [gates, setGates] = useState<GateAdminItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);

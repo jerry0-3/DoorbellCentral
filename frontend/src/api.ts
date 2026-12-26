@@ -1,3 +1,4 @@
+/** HTTP error wrapper carrying the response status code and localized backend message. */
 export class ApiError extends Error {
   status: number;
   constructor(message: string, status: number) {
@@ -6,6 +7,10 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Sends a same-origin JSON request to DoorbellCentral with HttpOnly admin cookies attached.
+ * Parses FastAPI error payloads and throws `ApiError` on non-2xx responses.
+ */
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {}

@@ -15,22 +15,27 @@ ADMIN_COOKIE_NAME = "central_admin_session"
 
 
 def get_db(request: Request) -> Database:
+    """FastAPI dependency returning the shared async SQLite database instance."""
     return request.app.state.db
 
 
 def get_coordinator(request: Request) -> CallCoordinator:
+    """FastAPI dependency returning the per-gate call FSM coordinator."""
     return request.app.state.coordinator
 
 
 def get_gate_hub(request: Request) -> GateConnectionHub:
+    """FastAPI dependency returning the gate WebSocket connection hub."""
     return request.app.state.gate_hub
 
 
 def get_push(request: Request) -> UnifiedPushDispatcher:
+    """FastAPI dependency returning the UnifiedPush notification dispatcher."""
     return request.app.state.push
 
 
 def get_livekit(request: Request) -> LiveKitService:
+    """FastAPI dependency returning the LiveKit JWT & webhook service."""
     return request.app.state.livekit
 
 

@@ -27,6 +27,10 @@ type TabId =
   | "settings"
   | "logs";
 
+/**
+ * Root Admin Panel shell handling cookie-based administrator authentication
+ * and top-level navigation between operational views.
+ */
 export function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [activeTab, setActiveTab] = useState<TabId>("dashboard");

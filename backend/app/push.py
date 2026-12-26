@@ -22,10 +22,12 @@ class UnifiedPushDispatcher:
         self._client: Optional[httpx.AsyncClient] = client
 
     async def start(self) -> None:
+        """Initializes the shared asynchronous HTTP client for LAN push delivery."""
         if self._client is None:
             self._client = httpx.AsyncClient(timeout=httpx.Timeout(3.0, connect=1.5))
 
     async def close(self) -> None:
+        """Closes the internally managed HTTP client during application shutdown."""
         if self._client is not None and not self._external_client:
             await self._client.aclose()
             self._client = None

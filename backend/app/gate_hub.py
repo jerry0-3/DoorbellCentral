@@ -14,6 +14,8 @@ logger = logging.getLogger("central.gate_hub")
 
 @dataclass
 class ConnectedGate:
+    """Represents a currently connected gate hardware agent over WebSocket."""
+
     gate_id: str
     websocket: WebSocket
     connected_at: str = field(default_factory=utc_now_iso)
@@ -35,6 +37,7 @@ class GateConnectionHub:
         websocket: WebSocket,
         capabilities: Optional[Dict[str, Any]] = None,
     ) -> ConnectedGate:
+        """Registers an active gate WebSocket connection, closing any stale previous session."""
         now = utc_now_iso()
         old_ws: Optional[WebSocket] = None
         async with self._lock:
@@ -60,6 +63,7 @@ class GateConnectionHub:
         return entry
 
     async def unregister(self, gate_id: str, websocket: WebSocket) -> None:
+        """Removes a gate WebSocket entry on disconnect and records its last-seen timestamp."""
         async with self._lock:
             current = self._connections.get(gate_id)
             if current is not None and current.websocket is websocket:
@@ -68,6 +72,7 @@ class GateConnectionHub:
                 logger.info("Gate '%s' disconnected from WebSocket.", gate_id)
 
     async def touch(self, gate_id: str, capabilities: Optional[Dict[str, Any]] = None) -> None:
+        """Refreshes the gate's heartbeat timestamp and merges reported hardware capabilities."""
         now = utc_now_iso()
         async with self._lock:
             self._last_seen_history[gate_id] = now
@@ -78,9 +83,11 @@ class GateConnectionHub:
                     entry.capabilities.update(capabilities)
 
     def is_online(self, gate_id: str) -> bool:
+        """Returns True if the gate currently maintains an active control WebSocket."""
         return gate_id in self._connections
 
     def get_last_seen(self, gate_id: str) -> Optional[str]:
+        """Returns the last UTC ISO timestamp of activity for the given gate, if ever seen."""
         if gate_id in self._connections:
             return self._connections[gate_id].last_seen_at
         return self._last_seen_history.get(gate_id)

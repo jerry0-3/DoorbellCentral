@@ -5,6 +5,10 @@ import { PasswordInput } from "../components/PasswordInput";
 import { EventLogItem, GateAdminItem, SystemSettingsData } from "../types";
 import { formatLocalDateTime } from "../utils";
 
+/**
+ * Global coordinator settings view for race-condition policy, lease watchdog TTL,
+ * NTFY broker URL, admin password rotation, and JSON backup export/import.
+ */
 export function SettingsView() {
   const [settings, setSettings] = useState<SystemSettingsData | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -260,6 +264,9 @@ export function SettingsView() {
   );
 }
 
+/**
+ * Filterable audit log table converting persisted UTC timestamps into local browser time.
+ */
 export function LogsView() {
   const [logs, setLogs] = useState<EventLogItem[]>([]);
   const [gates, setGates] = useState<GateAdminItem[]>([]);

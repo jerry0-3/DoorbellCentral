@@ -3,6 +3,10 @@ import { Plus, Trash2 } from "lucide-react";
 import { apiRequest } from "../api";
 import { GateAdminItem, GroupItem } from "../types";
 
+/**
+ * User group administration view controlling per-gate visibility, live preview access,
+ * and direct-unlock privileges (`can_open_without_ring`).
+ */
 export function GroupsView() {
   const [groups, setGroups] = useState<GroupItem[]>([]);
   const [gates, setGates] = useState<GateAdminItem[]>([]);

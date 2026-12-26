@@ -5,6 +5,9 @@ import { apiRequest } from "../api";
 import { DeviceItem, GroupItem, PairingTokenItem } from "../types";
 import { formatLocalDateTime } from "../utils";
 
+/**
+ * Mobile device directory and QR pairing generator with on-demand UnifiedPush testing.
+ */
 export function DevicesView() {
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [groups, setGroups] = useState<GroupItem[]>([]);
